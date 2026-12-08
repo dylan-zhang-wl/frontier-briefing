@@ -647,12 +647,12 @@ def kin_main_voice():
     items = [("deep", "D1", "这一周的深谈", "三种看法。"), ("flash", "Z1", "星河钱包上线", "每笔购买都要指纹验证。")]
     paras = [("开场", 0.0, [(1.0, "欢迎收听这一周的深谈。")]), ("快讯", 100.0, [(100.5, "星河钱包上线，每笔购买都要指纹验证。")]),
              ("深谈·来龙去脉", 200.0, [(205.8, "先把时间理一遍。"), (215.0, "再往后看。")]), ("深谈·怎么看", 300.0, [(305.8, "三种看法。")])]
-    on, old = listen_only(items, paras)["D1"], listen_only(items, paras, **off)["D1"]
-    check(on == 205.3 and old == 200.0, "13i. 章前有桥段音乐 → 跳人声前 0.5 秒 %s（应为 205.3；关掉 %s，应为 200.0）" % (on, old))
+    on, old = listen_only(items, paras, FD_LISTEN_VOICE="on")["D1"], listen_only(items, paras)["D1"]
+    check(on == 205.3 and old == 200.0, "13i. 章前有桥段音乐 → 跳人声前 0.5 秒 %s（应为 205.3；默认关 %s，应为 200.0）" % (on, old))
     paras[2] = ("深谈·来龙去脉", 200.0, [(200.0, "先把时间理一遍。")])
-    check(listen_only(items, paras)["D1"] == 200.0, "13j. 章前没有桥段 → 不早于章开头，不落进上一章")
+    check(listen_only(items, paras, FD_LISTEN_VOICE="on")["D1"] == 200.0, "13j. 章前没有桥段 → 不早于章开头，不落进上一章")
     paras[2] = ("深谈·来龙去脉", 200.0, [])
-    check(listen_only(items, paras)["D1"] == 200.0, "13k. 没有配音记录 → 照旧跳章开头")
+    check(listen_only(items, paras, FD_LISTEN_VOICE="on")["D1"] == 200.0, "13k. 没有配音记录 → 照旧跳章开头")
 
 
 def main():

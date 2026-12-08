@@ -900,7 +900,7 @@ def para_scores(text, cand):
     return [len(B & grams(p["text"])) for p in cand]
 
 
-# 12-08 加（周六维护 12-05，三处"听这一段"跳错，各一个环境变量，默认开，写 off 和改之前逐字相同）：
+# 12-08 加（周六维护 12-05，三处"听这一段"跳错，各一个环境变量，①②默认开、③默认关；关着和改之前逐字相同）：
 #   ① FD_LISTEN_SAME_EVENT：同一个事件号在网页上有两条（正条和"今日一词"）时，往前找开讲段（run_start）把另一条当成了
 #      "别的新闻"，停在这件事的第二段（12-02 E009 晚约 13 秒）。现在同一个事件号的几条算自己人：字对合在一起算，不当对手；
 #      但这一条自己也得至少有一处相同（11-02 E034 前面那句过渡只和"今日一词"碰巧相同，不往前走）；
@@ -911,12 +911,13 @@ def para_scores(text, cand):
 #   ③ FD_LISTEN_VOICE：周末深度／深谈原来跳这一章的开头，混音记的章开头是桥段音乐的开头（12-06 D1 早 5.8 秒）。
 #      现在跳这一章第一段人声前 DEEP_LEAD 秒，不早于章开头。播放器里点章节仍从音乐开始；
 #      首屏"听深谈"、各层"听这一层"是 app.js 按章节时刻跳的（deepSpan、layerChapter），不读 listen，也仍从章开头放。
+#      所以先默认关，写 on 才生效：只改 listen 的话，第 16 步转写核对查的是新跳点，页面按钮却没变；等 app.js 一起改了再开。
 # ①②都建立在 FD_LISTEN_SCORE 的打分上，那个关着时这两处也不起作用。
-def _env_on(name):
-    return (os.environ.get(name) or "on").strip().lower() not in ("off", "0", "false", "no", "关")
+def _env_on(name, default="on"):
+    return (os.environ.get(name) or default).strip().lower() not in ("off", "0", "false", "no", "关")
 
 
-LISTEN_SAME_EVENT, LISTEN_MAIN, LISTEN_VOICE = _env_on("FD_LISTEN_SAME_EVENT"), _env_on("FD_LISTEN_MAIN"), _env_on("FD_LISTEN_VOICE")
+LISTEN_SAME_EVENT, LISTEN_MAIN, LISTEN_VOICE = _env_on("FD_LISTEN_SAME_EVENT"), _env_on("FD_LISTEN_MAIN"), _env_on("FD_LISTEN_VOICE", "off")
 DEEP_LEAD = 0.5
 ITEM_EV = {}                # 每条打分用的文字 → 事件号；和 ITEM_TEXT 一起填
 LISTEN_STRAY = []           # 这一期本栏没讲、改跳主讲段的：[(打分用的文字, 本栏里最像的那一段, 主讲段)]
