@@ -1716,6 +1716,12 @@
    *   大数字（kpi）、底注（foot，quota_bars 的也是）有时刻（b.t.kpi / b.t.foot，组装时按旁白补的或分镜写的）就等到那时再出，
    *   底注没有时刻的等最后一根条长完。只改出现的时刻（autoAlpha：位置照留，版式不动）。数据里没有 cardsync 时和原来逐像素一样。 */
   var CS = false;
+  /* ---- 收卡前出齐（2026-12-08 加；环境变量 FD_CARD_CUE，默认开，组装数据写 cardcue 时才起作用，只在 CS 开着时有用）：
+   *   对比卡下一块开始前 0.4 秒就收（panelEnd），最后一个数在那以后才说到的，条、条尾的数、大数字根本没出来（12-04 第 25.7 秒收卡、
+   *   25.8 秒才排到第 2 根条）。开着时每根条、大数字、底注最晚排在收卡前 CC_LEAD 秒（条长 0.9 秒，数再停一下），
+   *   不早于卡片出来后 0.3 秒；本来就来得及的一点不动。数据里没有 cardcue 时和原来逐像素一样。 */
+  var CC = false, CC_LEAD = 1.2;
+  function ccCap(t, show, end) { return CC && CS && t != null ? Math.min(t, Math.max(show + 0.3, end - CC_LEAD)) : t; }
   function csShow(a, el, at) { if (!el || at == null) return; a.ST(el, { autoAlpha: 0 }); a.tl.fromTo(el, { autoAlpha: 0, y: 6 }, { autoAlpha: 1, y: 0, duration: 0.5, ease: 'power2.out' }, at); }
   function ovpOn(P, b) { return !!(b.photo_img && (P.v.images || {})[b.photo_img]); }
   function ovpBuild(self, b, cx, w, pk) {      // pk：竖屏时横向装下几成，同时改看这一块的中心（卡片在竖屏会放宽，偏在图的一边就出画）
@@ -1770,17 +1776,18 @@
       var o = b._.o, show = bt(b, 'show', b._.c.vs + 1);
       panelTl(b, a, show);
       if (o.ovp) ovpTl(b, a, bt(b, 'photo', show - 0.3), panelEnd(b, show));
-      var els = o.lb.el.querySelectorAll('[data-bar]'), bt2 = listT(b, 'bars', o.bars.length, show + 1.2, 1.5);
+      var els = o.lb.el.querySelectorAll('[data-bar]'), bt2 = listT(b, 'bars', o.bars.length, show + 1.2, 1.5), end = panelEnd(b, show);
+      bt2 = bt2.map(function (t) { return ccCap(t, show, end); });
       a.ST(els, { scaleX: 0 });
       Array.prototype.forEach.call(els, function (e, i) { a.tl.fromTo(e, { scaleX: 0 }, { scaleX: clamp(+o.bars[i].value || 0, 0.02, 1), duration: 0.9, ease: 'power2.out' }, bt2[i] - 0.1); });
       o.show = show; o.last = bt2.length ? bt2[bt2.length - 1] : show + 1;
       if (CS) {        // 11-21：条尾的数跟着条出；大数字、底注等旁白说到
         var vEl = o.lb.el.querySelectorAll('.bars b.v'), lastBar = bt2.length ? Math.max.apply(null, bt2) : show + 1;
         Array.prototype.forEach.call(vEl, function (e, i) { if (bt2[i] != null && bt2[i] > show + 0.2) csShow(a, e, bt2[i] + 0.15); });
-        var kT = bt(b, 'kpi', null);
+        var kT = ccCap(bt(b, 'kpi', null), show, end);
         if (kT != null && kT > show + 0.2) csShow(a, o.lb.el.querySelector('.kpi'), kT - 0.1);
         var fT = bt(b, 'foot', null), ftEl = o.lb.el.querySelector('.ft');
-        if (ftEl) { fT = fT != null ? fT - 0.1 : lastBar + 0.9; if (fT > show + 0.2) csShow(a, ftEl, fT); }
+        if (ftEl) { fT = ccCap(fT != null ? fT - 0.1 : lastBar + 0.9, show, end); if (fT > show + 0.2) csShow(a, ftEl, fT); }
         o.last = Math.max(lastBar, kT || 0, ftEl ? fT : 0);
       }
     },
@@ -3217,6 +3224,7 @@
     this.scenes = this.chapters.map(function (c) { return { start: c.start, end: c.end }; }); // app.js 的“看这一段”按它跳
     this.cues = this.v.cues || [];
     CS = !!this.v.cardsync;              // 11-21：卡片数值跟着旁白出（见 OVP_Z 上面 CS 的说明）
+    CC = !!this.v.cardcue;               // 12-08：对比卡的数在收卡前出齐（见 CC 的说明）
     LG = !!this.v.layoutguard;           // 11-22：画面防叠压（见文件头 LG）
     this.duration = +this.v.duration || 1;
     this.t = 0; this.base = 0; this.at = 0; this.playing = false; this.started = false; this.ended = false;
