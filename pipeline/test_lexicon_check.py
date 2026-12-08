@@ -13,6 +13,7 @@ PIMCO 两个中文名都认；没有"中文名"的条目、默认不开这一项
 第 8 项英文名后补停顿（"Ricursive Intelligence 发布" → "Ricursive Intelligence，发布"，"发布的""据 X 发布"这类不加）；
 播客稿数字"501B" → "五千零一十亿参数"；改完的稿子 script_check 照样过（数字、英文名都对得上事件卡）；
 11-06 播客稿补表后"表里还没有"清零，网页、视频旁白那样调 check() 仍然不改、不报。
+2026-12-08 加（NameNotCompany）：人名 JD Vance 里的 JD 不改成京东，公司 JD、JD.com 照旧改。
 
 用法（在项目根运行）：
     ~/.venvs/frontier-daily/bin/python pipeline/test_lexicon_check.py        # 全部通过时退出码为 0
@@ -25,6 +26,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -503,6 +505,47 @@ class SameSurname(unittest.TestCase):
 
     def test_chinese_full_name_unaffected(self):
         self.assertEqual(self.kinds("腾讯首席 AI 科学家姚顺雨说"), [])
+
+
+class NameNotCompany(unittest.TestCase):
+    """2026-12-08 加：人名里的 JD 不是京东。12-02 第 7 步把播客"副总统 JD Vance"自动改成了"京东 Vance"（审片第 13 项），
+    写稿那步只好绕开写成"副总统 Vance"。读音表"京东"一条加了例外；公司 JD、JD.com 照旧改。"""
+    LINE = "披露的最重要一件事，是副总统 JD Vance 给英伟达董事会打过电话。"
+
+    def rows(self, text, **kw):
+        return [(r["原文"], r["应为"]) for r in L.check(text, ENTRIES, EXTRA, SUFFIX, **kw)["要改"]]
+
+    def test_vance_untouched(self):
+        for kw in ({"first_zh": True, "spoken": True}, {}):          # 口播稿；网页、视频旁白
+            for t in (self.LINE, self.LINE.replace("JD Vance", "JD\u00a0Vance"), "副总统 JD·万斯说，复职没有风险。"):
+                res = L.check(t, ENTRIES, EXTRA, SUFFIX, **kw)
+                self.assertEqual(res["要改"], [], t)
+                self.assertEqual(L.apply_fixes(t, res["_fixes"])[0], t)
+
+    def test_company_still_changed(self):
+        for t, want in (("JD 发布了新模型。", "JD"), ("电商公司 JD.com 的财报出来了。", "JD.com"),
+                        ("JD 和美团都降了价。", "JD"), ("云服务商 JD Cloud 上架了新模型。", "JD")):
+            self.assertEqual(self.rows(t, first_zh=True, spoken=True), [(want, "京东")], t)
+
+    def test_both_in_one_line(self):
+        t = "副总统 JD Vance 说，JD 不在名单上。"
+        res = L.check(t, ENTRIES, EXTRA, SUFFIX, first_zh=True, spoken=True)
+        self.assertEqual(L.apply_fixes(t, res["_fixes"])[0], "副总统 JD Vance 说，京东不在名单上。")
+
+    def test_cli_fix(self):
+        """第 7 步的跑法：--fix 以后稿子一个字不动，复查 0 处要改。"""
+        p = Path(tempfile.mkdtemp()) / "稿.md"
+        text = "## 热点一\n\n" + self.LINE + "\n"
+        p.write_text(text, encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out, unittest.mock.patch.object(L, "FIX_BACKUP", p.parent / "备份"), \
+                unittest.mock.patch.object(sys, "argv", ["lexicon_check.py", str(p), "--fix", "--json"]):
+            try:
+                rc = L.main()
+            except SystemExit as e:
+                rc = e.code
+        self.assertIn(rc, (0, None))
+        self.assertEqual(json.loads(out.getvalue())["要改"], [])
+        self.assertEqual(p.read_text(encoding="utf-8"), text)
 
 
 if __name__ == "__main__":
