@@ -53,6 +53,10 @@
        音色把关（pipeline/voice_print.py）：每条原声和这个人的音色档案比，低于 0.60 重录（和音高共用"最多再录"）；
        挑哪一条：先挑音高、音色都过的，其中音高最接近参考的；都没过音色线就取最像的，标"音色需人工听"；
        每章每人、整期每人再各判一次，只提醒。
+       用到 MiMo 备用声音时重录看剩余时间（12-08 加，fd_开关.json"备用声音重录看时间"，环境变量 FD_BACKUP_TIME 优先，没写按关）：
+       11-29 周日 57 轮都有了能用的录音，把关又排 38 条重录，撞上总调度给这一步的 5400 秒，整期没播客。开着时每批重录前按这次实测的
+       快慢算来得及几条，排不下就先录偏得最多的，到点不等没录完的，剩下的用现有最好的一条往下合成，
+       哪几轮、偏多少写进日志和 qc.json（规则见 TimeGate）。两人都是 Gemini 时这一项不起作用。
     4. 后期：去首尾静音 → 按"对谈加速"变速 → 每轮统一响度（甲 −16 LUFS，乙按"乙比甲低LU"低一点）→
        两人引擎不同（用到 MiMo 备用）时才让乙往甲的音色靠一点（只看 1–8 kHz，1 kHz 以下不改形状）→
        一轮里超过 0.7 秒的停顿缩到 0.55 秒（模型偶尔在短句中间停很久）→ 按章拼接，
@@ -79,10 +83,15 @@
     只在 --no-palette 时才用的旧语气设置挪进了各人那一节的"旧做法（--no-palette 时才用）"（_get 照样读得到）。
 缓存：~/.cache/frontier-daily/tts/（和 tts.py 共用 chunks、whisper、chapters 三个目录，14 天没用到自动清）。
 """
+import time
+
+_T0 = time.monotonic()           # 进程开始的时刻（总调度的时限从起进程算，放在最前面，后面几个大库的导入时间也算进去）
+
 import argparse
 import hashlib
 import json
 import math
+import queue
 import re
 import shutil
 import subprocess
@@ -130,6 +139,18 @@ CALIBRATE_LU = 0.10              # 成品里量出来的两人响度差偏离目
 # MiMo 偶尔"跑偏"（第七轮实测：06 的一轮念了 20 分钟，另一轮拖到两倍长、音调也变了），对稿有时还能过。
 # 时长超过估计的"时长比"倍、或音高离这个声音的参考差"音高半音"以上，就再录（MiMo 免费），最多"最多再录"次，挑最正常的一条
 MIMO_ODD = {"时长比": 1.5, "音高半音": 3.0, "最多再录": 3}
+
+# 用到 MiMo 备用声音时重录看剩余时间（2026-12-08 加；开关没写按关，关着时下面这些都不用）
+TIME_KEY, TIME_ENV = "备用声音重录看时间", "FD_BACKUP_TIME"
+TIME_LIMIT_S = 5400              # 总调度给配音这条命令的时限，要和 orchestrator/steps.py 的 Voice.timeout 一样（test_dialog_time.py 会查）
+TIME_TAIL_S = 600                # 重录、对稿都完了以后，留给拼接、音色章判、响度、编码的时间。mini 11-08 对谈从末条配完到写完约 3–4 分钟
+                                 # （含 10 条对稿）；12-08 mini 用 14 分钟假人声单跑后期 105 秒（不含音色章判、响度再校）；
+                                 # 云端对谈没有跑完的 MiMo 记录，往宽里留
+TIME_QC_BASE_S = 60              # 每批重录的对稿：载入模型
+TIME_QC_CLIP_S = 10              # 每条重录的对稿、复核、量音高音色。11-29 云端：5400 秒里扣掉合成剩 460–600 秒，摊到 67 条约 7–9 秒
+TIME_MEASURE_S = 3               # 念错类重录时，后面每轮还要量一次音高、音色（只量，不转写）
+TIME_CLIP_S = 120                # 一条 MiMo 要多久；这次已经配过就用实测（11-29 那 79 条平均 120 秒，最长 240 秒）
+TIME_MARGIN = 1.15               # 排几条时每条按实测平均的这么多倍算（两条并着跑，一对里慢的那条比平均慢约 15%）
 
 # 换人停顿（秒）：说完到下一个人开口之间的空白。profile"周日搭档"里的"换人停顿秒"会覆盖这里
 GAPS = {"快问之后": 0.24, "提问之后": 0.32, "短回应之前": 0.27, "长段之后": 0.45, "一般": 0.36,
@@ -565,7 +586,11 @@ def _paths(key):
     return CACHE / "chunks" / f"{key}.wav", CACHE / "chunks" / f"{key}.json"
 
 
-def _synth_one(run, unit, take):
+class _TooLate(Exception):
+    """时间到了，这一条不要了（TimeGate）：配回来也不写缓存。"""
+
+
+def _synth_one(run, unit, take, keep=None):
     cfg = unit["cfg"]
     key = tts._key(cfg, unit["text"], take)
     raw, meta_p = _paths(key)
@@ -575,6 +600,8 @@ def _synth_one(run, unit, take):
                 "usage": dict(json.loads(meta_p.read_text(encoding="utf-8")),
                               本次新调用=key in getattr(run, "new_keys", ()))}
     wav, usage = tts._synth(run.engine(cfg), cfg, unit["text"])
+    if keep is not None and not keep():
+        raise _TooLate
     usage["生成于"] = datetime.now().strftime("%Y-%m-%d %H:%M")
     raw.write_bytes(wav)
     meta_p.write_text(json.dumps(usage, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -636,6 +663,188 @@ def synth_batch(run, jobs):
         raise SynthFailed("；".join(errors[:3]) + (f"（共 {len(errors)} 条出错）" if len(errors) > 3 else ""),
                           speakers=[s for s, _ in who], engines=[e for _, e in who])
     return {(u["index"], t): done[tts._key(u["cfg"], u["text"], t)] for u, t in jobs}
+
+
+def time_switch():
+    """(开着没有, 从哪来的一句话)。和对稿那两个开关同一套读法：环境变量优先，没写、认不出按关。"""
+    return Q._switch(TIME_KEY, TIME_ENV)
+
+
+class TimeGate:
+    """用到 MiMo 备用声音时，重录看剩余时间（2026-12-08 加）。时间从进程开始算（started）。
+    · 第一遍不归它管：每轮至少要有一条录音，没有就合成不了。
+    · 念错、漏念类重录和把关类（音高、音色、语速、跑偏）都归它管。念错类排在前面，先用时间；也要管，是因为那时每轮都已有录音，
+      为一两处念错拖过线，整期就没播客了，没录上的照旧标"需人工复听"。
+    · 一批的合成最晚到 end(n)：时限 − 拼接余量 − 这 n 条的对稿。排几条按这次实测的快慢算（fit）；到点还没回来的不等了。"""
+
+    def __init__(self, started=None):
+        self.started = self.clock() if started is None else started
+        self.clip_s, self.qc_s = float(TIME_CLIP_S), float(TIME_QC_CLIP_S)
+
+    def clock(self):
+        return time.monotonic()
+
+    def used(self):
+        return self.clock() - self.started
+
+    def wait(self, q, until):
+        """从 q 里取一个结果，最晚等到已用 until 秒；到点没有就返回 None。"""
+        try:
+            return q.get(timeout=max(0.0, until - self.used()))
+        except queue.Empty:
+            return None
+
+    def note_synth(self, seconds, n):
+        """第一遍 n 条 MiMo 用了多久 → 一条要多久（含出错重试；条数太少不准，不记）。"""
+        if n >= 2 * WORKERS["mimo"]:
+            self.clip_s = seconds * WORKERS["mimo"] / n
+
+    def note_qc(self, seconds, n):
+        """第一遍 n 条对稿用了多久：这台机器比预想的慢，就按慢的算。"""
+        if n >= 10:
+            self.qc_s = max(self.qc_s, seconds / n + TIME_MEASURE_S)
+
+    def end(self, n, after=0.0):
+        """再录 n 条的话，合成最晚到第几秒。after：对稿之后、拼接之前还有多少秒别的活。"""
+        return TIME_LIMIT_S - TIME_TAIL_S - after - (TIME_QC_BASE_S + n * self.qc_s if n else 0)
+
+    def fit(self, n, after=0.0, other=0):
+        """n 条 MiMo 里来得及录几条（other：同一批里还有几条 Gemini，只占对稿时间）。"""
+        now = self.used()
+        while n and now + math.ceil(n / WORKERS["mimo"]) * self.clip_s * TIME_MARGIN > self.end(n + other, after):
+            n -= 1
+        return n
+
+
+def _is_new(run, u, t):
+    """这一条要不要真去配（和 synth_batch 的判断一样）。"""
+    k = tts._key(u["cfg"], u["text"], t)
+    return (run.fresh and k not in run.new_keys) or not all(p.exists() for p in _paths(k))
+
+
+def retake_in_time(run, tg, jobs, after=0.0, rank=None):
+    """看时间重录一批。返回 (配好的 {(轮, 第几条): 记录}, 时间不够没录的 jobs, 出错没录成的 [(u, t, 原因)])。
+    全排得下：照原来的顺序全录；排不下：按 rank（越大越先）排，只录来得及的几条。"""
+    new = [j for j in jobs if _is_new(run, *j)]
+    mimo = [j for j in new if j[0]["cfg"].engine == "mimo"]
+    other = len(new) - len(mimo)
+    n = tg.fit(len(mimo), after, other)
+    held = []
+    if n < len(mimo):
+        order = sorted(mimo, key=lambda j: -rank(j[0])) if rank else mimo
+        held = order[n:]
+    if other and tg.used() >= tg.end(n + other, after):      # 一位 Gemini、一位 MiMo：过了线 Gemini 的重录也不再发
+        held += [j for j in new if j[0]["cfg"].engine != "mimo"]
+        other = 0
+    skip = {(u["index"], t) for u, t in held}
+    go = [j for j in jobs if (j[0]["index"], j[1]) not in skip]
+    if held:
+        run.log(f"  看时间：已用 {tg.used():.0f} 秒（这一步最多 {TIME_LIMIT_S} 秒，留 {TIME_TAIL_S} 秒拼接），要重录 {len(jobs)} 条，"
+                f"一条约 {tg.clip_s:.0f} 秒、同时 {WORKERS['mimo']} 条，" + (f"先录 {len(go)} 条" if go else "来不及，不再录"))
+    if not go:
+        return {}, held, []
+    recs, late, bad = _synth_until(run, tg, go, tg.end(n + other, after))
+    return recs, held + late, bad
+
+
+def _synth_until(run, tg, jobs, end):
+    """配一批，MiMo 最晚等到已用 end 秒。和 synth_batch 的不同：到点就走，有几条算几条；引擎出错的那条不算数、不让整期失败
+    （这一轮已经有录音）。用守护线程（主程序结束时不等它），不用线程池：线程池的线程没回来，程序就退不出去。
+    已经发出去的 Gemini 请求照旧等它回来（已经花了钱，要记账）。"""
+    by_key = {}
+    for u, t in jobs:
+        by_key.setdefault(tts._key(u["cfg"], u["text"], t), (u, t))
+    done, late, bad, fatal = {}, set(), {}, None
+    todo = {}
+    for k, (u, t) in by_key.items():
+        if _is_new(run, u, t):
+            todo.setdefault(u["cfg"].engine, []).append((k, u, t))
+        else:
+            done[k] = _synth_one(run, u, t)
+    n_new = sum(len(v) for v in todo.values())
+    est = sum(_est_cost(u["cfg"], u) for v in todo.values() for _, u, _ in v)
+    if est:
+        run.ledger.check(est, f"这批 {n_new} 条 ")
+    if n_new:
+        run.log(f"  要新配 {n_new} 条（其余 {len(by_key) - n_new} 条用缓存），Gemini 估计 ${est:.4f}")
+    results, closed = queue.Queue(), threading.Event()
+
+    def lane(engine, items):
+        mimo = engine == "mimo"
+        while True:
+            with run.lock:
+                if not items:
+                    return
+                k, u, t = items.pop(0)
+            if tg.used() + (tg.clip_s if mimo else 0) > end:         # 现在发出去多半也来不及
+                results.put((k, None, _TooLate()))
+                continue
+            try:
+                results.put((k, _synth_one(run, u, t, keep=(lambda: not closed.is_set()) if mimo else None), None))
+            except Exception as e:
+                results.put((k, None, e))
+
+    waiting = {k: e for e, v in todo.items() for k, _, _ in v}
+    for e, v in todo.items():
+        for _ in range(min(WORKERS[e], len(v))):
+            threading.Thread(target=lane, args=(e, v), daemon=True).start()
+    while waiting:
+        if closed.is_set():
+            got = results.get()                                      # 只剩 Gemini 的
+        else:
+            got = tg.wait(results, end)
+        if got is None:
+            closed.set()
+            for k in [k for k, e in waiting.items() if e == "mimo"]:
+                late.add(k)
+                del waiting[k]
+            continue
+        k, rec, err = got
+        if waiting.pop(k, None) is None:                             # 到点以后才回来的，不要了
+            continue
+        u, t = by_key[k]
+        if isinstance(err, _TooLate):
+            late.add(k)
+        elif isinstance(err, E.TTSError):
+            bad[k] = keys.hide(f"{type(err).__name__}: {err}")[:200]
+            run.log(f"    ⚠ {u['speaker']} 第{u['index'] + 1}轮第{t + 1}条重录出错，用已有的录音：{bad[k]}")
+        elif err is not None:                                        # 禁用项目、读不到密钥、程序错：照旧报出来
+            fatal = fatal or err
+        else:
+            done[k] = rec
+            us = rec["usage"]
+            run.log(f"    {u['speaker']} 第{u['index'] + 1}轮【{u['chapter_title']}】第{t + 1}条："
+                    f"{us['seconds_audio']:.1f} 秒，用时 {us['seconds_wall']:.0f} 秒"
+                    + (f"，约 ${us['cost_usd']:.4f}" if u["cfg"].engine in tts.GEMINI_ENGINES else ""))
+    if fatal is not None:
+        raise fatal
+    if late:
+        run.log(f"  看时间：已用 {tg.used():.0f} 秒，到点，还有 {len(late)} 条没录完，不等了")
+
+    def key(j):
+        return tts._key(j[0]["cfg"], j[0]["text"], j[1])
+    return ({(j[0]["index"], j[1]): done[key(j)] for j in jobs if key(j) in done}, [j for j in jobs if key(j) in late],
+            [(j[0], j[1], bad[key(j)]) for j in jobs if key(j) in bad])
+
+
+def off_by(rec, gate, tst):
+    """选用的这一条偏多少：(排先后用的分, 一句话)。分＝超出各自门槛的倍数里最大的；MiMo 跑偏的（时长、音高离谱）一律排最前。"""
+    score, words = 0.0, []
+    ph, tb, rt, odd = (rec.get(k) or {} for k in ("音高", "音色", "语速判", "跑偏"))
+    if ph.get("超出"):
+        score = max(score, abs(ph["偏差半音"]) / gate["允许偏差半音"])
+        words.append(f"音高差 {ph['偏差半音']:+.1f} 个半音（允许 {gate['允许偏差半音']:g}）")
+    if tts.timbre_failed(rec):
+        line = tb["门槛"][0]
+        score = max(score, (1 - tb["相似度"]) / (1 - line))
+        words.append(f"音色相似度 {tb['相似度']:.2f}（重录线 {line:g}）")
+    if tts.rate_failed(rec):
+        score = max(score, abs(rt["相差"]) / tst["后期调以内"])
+        words.append(f"语速差 {rt['相差']:+.0%}（允许 {tst['后期调以内']:.0%}，后期变速后差 {rt['调后相差']:+.0%}）")
+    if odd.get("跑偏"):
+        score += 100
+        words.append("MiMo 跑偏：" + "、".join(odd["原因"]))
+    return score, "；".join(words)
 
 
 def judge(unit, hyp, seconds):
@@ -1034,7 +1243,7 @@ def read_wav(path):
 def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh=False, qc=True,
                 retakes=RETAKES, package="v3", reviewed=False, bitrate=tts.BITRATE_KBPS, log=log_default,
                 speech_dir=None, style_override=None, pitch_gate=True, fallback=True, use_backup=(), timbre=True,
-                palette=False, level=False, tempo=False, duration=None):
+                palette=False, level=False, tempo=False, duration=None, started=None):
     """script 可以是文件路径或稿子全文。返回摘要（各项也写进人声目录和 out_dir 的几个 json）。
     package=None 时只出人声，不混音。speech_dir：人声放哪儿，默认 out_dir/人声；
     正式一期按 build_v3.py 的习惯和混音目录并排放（如 05_配音/对谈_v3 ＋ 05_配音/对谈_v3_带音效）。
@@ -1055,7 +1264,11 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
         变速、超过 12% 重录（和音高、音色共用最多再录、预算）；全部挑完后两人（去掉停顿的）语速差超过"两人之差不超过"（5%），
         乙整期再乘一个后期变速，调到差 3% 以内（最多 8%）。
     duration：{"区间分钟": [下限, 上限], "声音包": "v3"}：配音前按字数、两人的参考语速、换人停顿和声音包估成片时长，超出就
-        抛 tts.DurationOutOfRange、不配音；混音后按实际时长再查，写进人声 qc.json"整集.时长把关"。"""
+        抛 tts.DurationOutOfRange、不配音；混音后按实际时长再查，写进人声 qc.json"整集.时长把关"。
+    started：时限从哪个时刻（time.monotonic）算起，不给就从现在算；只有"备用声音重录看时间"开着、又用到 MiMo 时才用（TimeGate）。"""
+    tg_all = TimeGate(started)
+    time_on, time_why = time_switch()
+    time_rec = {}                       # 因时间没重录的：{轮序号: {"没重录", "偏多少"}}；开关关着、来得及时是空的，qc.json 不多写
     p = Path(script) if isinstance(script, (str, Path)) and len(str(script)) < 400 and Path(script).exists() else None
     text = p.read_text(encoding="utf-8") if p else str(script)
     chapters, notes = parse_dialog(text)
@@ -1139,12 +1352,36 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                 log(f"  注意：「{u['chapter_title']}」{u['speaker']}用{u['style_from']}")
 
         # —— 1) 配音、对稿、不过就重录 ——
+        tg = tg_all if time_on and any(u["cfg"].engine == "mimo" for u in units) else None
+        time_rec.clear()
+        if tg:
+            log(f"  重录看时间：开（{time_why}）；这一步最多 {TIME_LIMIT_S} 秒，留 {TIME_TAIL_S} 秒拼接，来不及的重录不录、记下来")
         takes = {u["index"]: [] for u in units}
         jobs = [(u, 0) for u in units]
+        errs = {}                       # tg：重录出错、用了已有录音的轮
+        left = []                       # tg：念错、漏念类里因时间还没重录的（下一批先录；最后剩的记下来）
         while jobs:
-            recs = synth_batch(run, jobs)
+            if tg and jobs[0][1] > 0:
+                recs, left, bad = retake_in_time(run, tg, jobs, after=TIME_MEASURE_S * len(units))
+                for u, _, why_ in bad:
+                    errs[u["index"]] = why_
+                if not recs:
+                    if bad and left:    # 这一批出错，没排上的接着试
+                        jobs = left
+                        continue
+                    break
+            else:
+                n_new = len({tts._key(u["cfg"], u["text"], t) for u, t in jobs
+                             if u["cfg"].engine == "mimo" and _is_new(run, u, t)}) if tg else 0
+                t_ = tg.used() if tg else 0
+                recs = synth_batch(run, jobs)
+                if tg:
+                    tg.note_synth(tg.used() - t_, n_new)
+            t_ = tg.used() if tg else 0
             if qc:
                 qc_batch(run, recs, by_index)
+            if tg:
+                tg.note_qc(tg.used() - t_, len(recs))
             for (ui, _), rec in recs.items():
                 takes[ui].append(rec)
             jobs, hard_est, later = [], 0.0, []
@@ -1169,6 +1406,7 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                 acc += est
                 log(f"    ✗ {u['speaker']} 第{u['index'] + 1}轮第{t + 1}条：{'；'.join(q['原因'])}，重录")
                 jobs.append((u, t + 1))
+            jobs = left + jobs          # 没开"看时间"时 left 总是空的
 
         # —— 1b) 音高把关（各人按自己的参考音高）＋ 音色把关（各人对自己的档案）＋ MiMo 跑偏把关：挑出来的那条不行就再录 ——
         refs = {u["index"]: speakers[u["speaker"]].ref for u in units}
@@ -1264,7 +1502,7 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                     break
                 n_why = {w: sum(1 for x in why_of.values() if x == w) for w in ("音高", "音色", "跑偏", "语速")}
                 log(f"  把关：{n_why['音高']} 轮音高超出、{n_why['音色']} 轮音色不像、{n_why['跑偏']} 轮 MiMo 跑偏"
-                    + (f"、{n_why['语速']} 轮语速差超过 12%" if n_why["语速"] else "") + "，重录"
+                    + (f"、{n_why['语速']} 轮语速差超过 12%" if n_why["语速"] else "") + ("，要重录" if tg else "，重录")
                     + (f"（Gemini 估计 ${acc:.4f}）" if acc else ""))
                 for ui, w in why_of.items():
                     r0 = pick(takes[ui])
@@ -1272,7 +1510,17 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                         log(f"    ⚠ {by_index[ui]['speaker']} 第{ui + 1}轮跑偏（{'、'.join(r0['跑偏']['原因'])}），再录")
                     elif w == "音色":
                         log(f"    ⚠ {by_index[ui]['speaker']} 第{ui + 1}轮{r0['音色'].get('说明', '音色不像')}")
-                recs = synth_batch(run, jobs)
+                if tg:                                  # 看时间：排不下的下一圈按新的时间再算；一条都排不下就到此为止，记下来
+                    recs, _, bad = retake_in_time(run, tg, jobs, rank=lambda u: off_by(pick(takes[u["index"]]), gate, tst)[0])
+                    for u, _, why_ in bad:              # 出错的也算试过一次，免得一直试
+                        (odd_n if why_of[u["index"]] == "跑偏" else extra)[u["index"]] += 1
+                        errs[u["index"]] = why_
+                    if not recs and not bad:
+                        for ui, w in why_of.items():
+                            time_rec[ui] = {"没重录": [w], "偏多少": off_by(pick(takes[ui]), gate, tst)[1]}
+                        break
+                else:
+                    recs = synth_batch(run, jobs)
                 if qc:
                     qc_batch(run, recs, by_index)
                 for (ui, _), rec in recs.items():
@@ -1285,6 +1533,16 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                     info = pitch_info.setdefault(ui, {})
                     info[key_] = info.get(key_, 0) + 1
                     measure(rec, by_index[ui])
+        for u, _ in left:                                 # 念错、漏念类没排上的；把关重录时碰巧录好了的不算
+            q_ = pick(takes[u["index"]])["qc"]
+            if q_["需重录"]:
+                d_ = time_rec.setdefault(u["index"], {"没重录": [], "偏多少": ""})
+                d_["没重录"].insert(0, "念错漏念")
+                d_["偏多少"] = "；".join(x for x in ["、".join(q_["原因"]), d_["偏多少"]] if x)
+        for ui in time_rec:
+            pitch_info.setdefault(ui, {})["说明"] = "时间不够，没再录"
+        for ui, why_ in errs.items():
+            pitch_info.setdefault(ui, {})["重录出错"] = why_
         return units, by_index, takes, refs, pitch_info, pick, chks
 
     while True:
@@ -1301,6 +1559,7 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                     f"（{backups[s_].cfg.engine}）：{keys.hide(str(e))[:160]}")
                 speakers[s_] = backups[s_]
 
+    voiced_at = tg_all.used()
     # —— 2) 每轮：挑最好的一条 → 解码（按对谈加速变速）→ 去首尾静音 → 缩过长的句中停顿 ——
     rows, clips, turn_tempo = [], {}, {}
     for u in units:
@@ -1338,6 +1597,9 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                                **({"跑偏": r["跑偏"]} if r.get("跑偏") else {}),
                                **({"音色": r["音色"]} if r.get("音色") else {}),
                                **({"语速判": r["语速判"]} if r.get("语速判") else {})} for r in tk]})
+        late_ = time_rec.get(u["index"])
+        if late_:
+            rows[-1]["因时间没重录"] = late_
         if u.get("style_rec"):
             rows[-1]["语气记录"] = u["style_rec"]
         if tempo and rate_target(u):
@@ -1348,9 +1610,9 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
             rows[-1]["语速"] = Q.rate_verdict(tts.spoken(u["text"]), rows[-1]["秒数"], round(ref_["语速"] * (sp.tempo or 1), 2),
                                               gate["语速允许偏差"])
         if rows[-1]["需人工复听"]:
-            log(f"    ⚠ {u['speaker']} 第{u['index'] + 1}轮重录后仍不理想，先用第{best['take'] + 1}条，需人工复听")
+            log(f"    ⚠ {u['speaker']} 第{u['index'] + 1}轮{'时间不够没再重录' if '念错漏念' in (late_ or {}).get('没重录', ()) else '重录后仍不理想'}，先用第{best['take'] + 1}条，需人工复听")
         if best.get("跑偏", {}).get("跑偏"):
-            log(f"    ⚠ {u['speaker']} 第{u['index'] + 1}轮再录 {MIMO_ODD['最多再录']} 次仍跑偏（{'、'.join(best['跑偏']['原因'])}），需人工复听")
+            log(f"    ⚠ {u['speaker']} 第{u['index'] + 1}轮{'时间不够没再录，' if late_ else '再录 %d 次仍' % MIMO_ODD['最多再录']}跑偏（{'、'.join(best['跑偏']['原因'])}），需人工复听")
         if tts.timbre_failed(best):
             log(f"    ⚠ {u['speaker']} 第{u['index'] + 1}轮录了 {len(tk)} 条音色都在重录线下，用最像的第 {best['take'] + 1} 条，需人工听")
 
@@ -1555,6 +1817,10 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
     diff = round(final_loud["甲"] - final_loud["乙"], 2) if final_loud["甲"] is not None and final_loud["乙"] is not None else None
     if diff is not None and abs(diff - b_quieter) > 0.3:
         warnings.append(f"成品人声里乙比甲低 {diff:.2f} LU，目标 {b_quieter:g}（校过一次仍差 0.3 以上）")
+    if time_rec:                         # 偏得最多的排前面；写进"整集.提醒"和"整集.因时间没重录"，审片看得见
+        order = sorted(time_rec, key=lambda i: (time_rec[i]["没重录"][0] != "念错漏念", -off_by(pick(takes[i]), gate, tst)[0]))
+        warnings.append(f"备用声音时间不够，{len(order)} 轮没重录，用了现有录音里最好的一条：" + "；".join(
+            f"{by_index[i]['speaker']} 第{i + 1}轮 {time_rec[i]['偏多少']}" for i in order))
     for w in warnings:
         log(f"  ⚠ {w}")
     gate_sum = {}
@@ -1571,11 +1837,13 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                         "为音高重录次数": sum(r["音高把关"].get("为音高再录", 0) for r in rs),
                         "为跑偏重录次数": sum(r["音高把关"].get("为跑偏再录", 0) for r in rs),
                         "预算不够没再录的轮": [r["轮"] for r in rs if r["音高把关"].get("说明") == "预算不够，没再录"],
-                        "语速标出的轮": [r["轮"] for r in rows if r["说话人"].startswith(s_) and (r.get("语速") or {}).get("标出")]}
+                        "语速标出的轮": [r["轮"] for r in rows if r["说话人"].startswith(s_) and (r.get("语速") or {}).get("标出")],
+                        **({"时间不够没再录的轮": [r["轮"] for r in rs if r.get("因时间没重录")]} if time_rec else {})}
         if gate_sum[s_]["仍超出的轮"]:
             nb = len(gate_sum[s_]["预算不够没再录的轮"])
+            nt = len(set(gate_sum[s_].get("时间不够没再录的轮", [])) & set(gate_sum[s_]["仍超出的轮"]))
             log(f"  ⚠ 音高把关 {s_}：{len(gate_sum[s_]['仍超出的轮'])} 轮（第 {gate_sum[s_]['仍超出的轮']} 轮）"
-                f"仍比参考差 {gate['允许偏差半音']:g} 个半音以上" + (f"，其中 {nb} 轮是预算不够没再录" if nb else "，已用最接近的一条"))
+                f"仍比参考差 {gate['允许偏差半音']:g} 个半音以上" + (f"，其中 {nb} 轮是预算不够没再录" if nb else f"，其中 {nt} 轮是时间不够没再录" if nt else "，已用最接近的一条"))
     if gate_sum:
         gate_sum["允许偏差半音"], gate_sum["最多再录"] = gate["允许偏差半音"], gate["最多再录"]
 
@@ -1620,6 +1888,10 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                "停顿": gap_stats, "音色": eq_info,
                "共用小房间": look.get("共用小房间") if do_look else "没加（两人同一个引擎）",
                "音高": pitch_stats_, "语速": rate_info, "提醒": warnings,
+               **({"因时间没重录": {"开关": time_why, "时限秒": TIME_LIMIT_S, "留给拼接秒": TIME_TAIL_S,
+                                 "重录停在第几秒": round(voiced_at), "轮数": len(time_rec),
+                                 "各轮（偏得最多的在前）": [dict({"轮": i + 1, "说话人": by_index[i]["speaker"]}, **time_rec[i])
+                                                 for i in order]}} if time_rec else {}),
                **({"音高把关": gate_sum} if gate_sum else {}),
                **({"音色把关": timbre_sum} if timbre_sum else {}),
                **({"情绪色板": {s_: {r["章"]: r["语气记录"]["情绪词"] for r in rows if r["说话人"].startswith(s_) and r.get("语气记录")}
@@ -1814,7 +2086,7 @@ def main(argv=None):
                     style_override=load_style_override(a.style_override) if a.style_override else None,
                     pitch_gate=not a.no_pitch_gate, fallback=not a.no_fallback, use_backup=use_backup,
                     timbre=not a.no_timbre_gate, palette=not a.no_palette, level=not a.no_sentence_level,
-                    tempo=not a.no_tempo_adjust, duration=duration)
+                    tempo=not a.no_tempo_adjust, duration=duration, started=_T0)
         if not ((res.get("时长把关") or {}).get("配完按实际") or {}).get("通过", True):
             print("✗ 时长把关：" + res["时长把关"]["配完按实际"]["说明"] + "（音频已配好，先别发布）", file=sys.stderr)
             return 1
