@@ -900,17 +900,63 @@ def para_scores(text, cand):
     return [len(B & grams(p["text"])) for p in cand]
 
 
-def run_start(p, text):
+# 12-08 加（周六维护 12-05，三处"听这一段"跳错，各一个环境变量，默认开，写 off 和改之前逐字相同）：
+#   ① FD_LISTEN_SAME_EVENT：同一个事件号在网页上有两条（正条和"今日一词"）时，往前找开讲段（run_start）把另一条当成了
+#      "别的新闻"，停在这件事的第二段（12-02 E009 晚约 13 秒）。现在同一个事件号的几条算自己人：字对合在一起算，不当对手；
+#      但这一条自己也得至少有一处相同（11-02 E034 前面那句过渡只和"今日一词"碰巧相同，不往前走）；
+#      "今日一词"落在别的章里时也不合（11-23：会顺着正条一路退到热点开头，离这个词更远）。
+#   ② FD_LISTEN_MAIN：网页放在快讯、播客在要闻里讲的一条，本栏里别家新闻的一段靠"据某媒体援引知情人士"这类套话
+#      也过了六成的门槛，就留在了本栏（12-03 E013 跳到 E014）。现在本栏够分的几段全都更像别的条目、
+#      整集主讲它的那一段在别的章、比别的条目都更像它，就跳主讲段（strays）。
+#   ③ FD_LISTEN_VOICE：周末深度／深谈原来跳这一章的开头，混音记的章开头是桥段音乐的开头（12-06 D1 早 5.8 秒）。
+#      现在跳这一章第一段人声前 DEEP_LEAD 秒，不早于章开头。播放器里点章节仍从音乐开始；
+#      首屏"听深谈"、各层"听这一层"是 app.js 按章节时刻跳的（deepSpan、layerChapter），不读 listen，也仍从章开头放。
+# ①②都建立在 FD_LISTEN_SCORE 的打分上，那个关着时这两处也不起作用。
+def _env_on(name):
+    return (os.environ.get(name) or "on").strip().lower() not in ("off", "0", "false", "no", "关")
+
+
+LISTEN_SAME_EVENT, LISTEN_MAIN, LISTEN_VOICE = _env_on("FD_LISTEN_SAME_EVENT"), _env_on("FD_LISTEN_MAIN"), _env_on("FD_LISTEN_VOICE")
+DEEP_LEAD = 0.5
+ITEM_EV = {}                # 每条打分用的文字 → 事件号；和 ITEM_TEXT 一起填
+LISTEN_STRAY = []           # 这一期本栏没讲、改跳主讲段的：[(打分用的文字, 本栏里最像的那一段, 主讲段)]
+
+
+def kin(text):
+    """和这一条同一个事件号的几条（含自己）的打分文字；FD_LISTEN_SAME_EVENT=off 时只有自己。"""
+    ev = ITEM_EV.get(text) if LISTEN_SAME_EVENT else None
+    return {text} | ({k for k, v in ITEM_EV.items() if v == ev} if ev else set())
+
+
+def rival(text, G, own=None):
+    """这一段（字对 G）和别的条目最多有几处相同；同一个事件号的不算别的条目（own：哪几条算自己人，不给就是 kin）。"""
+    own = own or kin(text)
+    return max((len(grams(k) & G) for k in ITEM_TEXT if k not in own), default=0)
+
+
+def strays(text, cand, sc, best):
+    """本栏够分的几段（分数≥4 且≥本栏最高分的六成）是不是全都更像别的条目，而别处主讲它的 best 比别的条目都更像它。"""
+    if not (LISTEN_MAIN and LISTEN_SCORE) or text not in ITEM_TEXT:
+        return False
+    mine, top_ = grams(text), max(sc, default=0)
+    G = grams(best["text"])
+    if len(mine & G) <= max(top_, rival(text, G)):
+        return False
+    return all(x < rival(text, grams(p["text"])) for p, x in zip(cand, sc) if x >= max(4, top_ * 0.6))
+
+
+def run_start(p, text, kind=None):
     """p 是按分数找到的那一段。往前看同一章里紧挨着的段，还在讲这一条的（至少 WALK_MIN 处相同、比别的条目都像）
-    一并算上，返回最前面那一段。FD_LISTEN_SCORE=off 时原样返回 p。"""
+    一并算上，返回最前面那一段。同一个事件号的几条合在一起算，这一条自己也得沾边（kin，12-08 加）。FD_LISTEN_SCORE=off 时原样返回 p。"""
     if not LISTEN_SCORE:
         return p
     i = next(i for i, x in enumerate(PARAS) if x is p)
-    mine = grams(text)
+    own = kin(text) if kind != "term" or has_key(p["ch"], KIND_CH["term"]) else {text}
+    mine = set().union(*(grams(k) for k in own))
     while i > 0 and PARAS[i - 1]["ch"] == p["ch"]:
         G = grams(PARAS[i - 1]["text"])
         o = len(mine & G)
-        if o < WALK_MIN or o <= max((len(grams(k) & G) for k in ITEM_TEXT if k != text), default=0):
+        if o < WALK_MIN or o <= rival(text, G, own) or not grams(text) & G:
             break
         i -= 1
     if PARAS[i] is not p:
@@ -964,7 +1010,8 @@ def listen_at(kind, text, nth=None):
     11-05 改：网页放在某一栏、播客却在别的章里讲的（11-04 墨芯：网页在要闻，播客在热点三），本章里几乎找不到它
     （本章最高分不到 4，或不到整集最高分的六成，与 listen_check 的判据相同），就跳到整集里主讲它的那一段，
     不再退回本章开头。热点跳章开头，跳哪一章见 head_chapter（11-15 改）。
-    11-16 改：按分数找到那一段以后，往前找这一条开讲的那一段（run_start）；打分数字统一写法、英文按词（grams）。"""
+    11-16 改：按分数找到那一段以后，往前找这一条开讲的那一段（run_start）；打分数字统一写法、英文按词（grams）。
+    12-08 改：本栏够分的几段其实都在讲别的条目时，也跳主讲段（strays）；周末深度／深谈跳第一段人声前，不跳桥段音乐开头。"""
     if not HAS_POD:
         return None
     keys = KIND_CH.get(kind, ())
@@ -972,7 +1019,8 @@ def listen_at(kind, text, nth=None):
     if kind == "headline" and nth is not None and nth < len(own):
         return head_chapter(text, own, nth)["start"]
     if kind == "deep" and own:          # 周末的深度／深谈：从第一层那一章开头听（按文字找常落在开场的预告上，11-01 彩排遇到）
-        return own[0]["start"]
+        v = next((p["t"] for p in PARAS if p["ch"] == own[0]["title_zh"]), None) if LISTEN_VOICE else None
+        return own[0]["start"] if v is None else max(own[0]["start"], round(v - DEEP_LEAD, 2))
     if own:
         cand = [p for p in PARAS if has_key(p["ch"], keys)] or PARAS
         top_ = 0
@@ -981,17 +1029,20 @@ def listen_at(kind, text, nth=None):
             top_ = max(sc)
         best, g_top = main_talk(text)
         if best is not None and not has_key(best["ch"], keys) and top_ < max(4, g_top * 0.6):
-            return jump_in(run_start(best, text), text)
+            return jump_in(run_start(best, text, kind), text)
+        if best is not None and not has_key(best["ch"], keys) and cand and strays(text, cand, sc, best):
+            LISTEN_STRAY.append((text, cand[sc.index(top_)], best))
+            return jump_in(run_start(best, text, kind), text)
         if top_ >= 4:
             first = next(p for p, x in zip(cand, sc) if x >= max(4, top_ * 0.6))
-            return jump_in(run_start(first, text), text)
+            return jump_in(run_start(first, text, kind), text)
         return own[0]["start"]
     if PARAS:                                       # 没有自己的章节：整集里找分数最高的那一轮（同分取靠前的）
         sc = para_scores(text, PARAS)
         top_ = max(sc)
         if top_ >= 4:
             best = PARAS[sc.index(top_)]
-            return jump_in(run_start(best, text), text)
+            return jump_in(run_start(best, text, kind), text)
     return None
 
 
@@ -1315,6 +1366,7 @@ def _zh_text(it):
 for _sec in WEB.get("sections") or []:
     for _it in _sec.get("items") or []:
         ITEM_TEXT[(_it.get("title_zh") or "") + (_it.get("summary_zh") or "")] = _zh_text(_it)
+        ITEM_EV[(_it.get("title_zh") or "") + (_it.get("summary_zh") or "")] = _it.get("id")
 
 STORIES, ORDER = {}, {}
 n_head = 0
@@ -1372,11 +1424,14 @@ for sec in WEB.get("sections") or []:
         if (sid if kind == "term" else ev) in IMG:
             st["image"] = IMG[sid if kind == "term" else ev]
         _lt = (it.get("title_zh") or "") + (it.get("summary_zh") or "")
-        _nm, _nh, _nw = len(LISTEN_MID), len(LISTEN_HEAD_MOVED), len(LISTEN_WALK)
+        _nm, _nh, _nw, _ns = len(LISTEN_MID), len(LISTEN_HEAD_MOVED), len(LISTEN_WALK), len(LISTEN_STRAY)
         st["listen"] = listen_at(kind, _lt, n_head if kind == "headline" else None)
         for _w in LISTEN_WALK[_nw:]:         # 11-16 加：往前找到这一条开讲的那一段（run_start）
             print("“听这一段” %s 往前找到这一条开讲的那一段（“%s……”）：跳 %.1f 秒（按分数找到的“%s……”是 %.1f 秒）"
                   % (sid, _w[2]["text"].strip()[:12], st["listen"], _w[1]["text"].strip()[:12], jump_of(_w[1])))
+        for _m in LISTEN_STRAY[_ns:]:        # 12-08 加：本栏里够分的段都在讲别的条目（strays）
+            print("“听这一段” %s 在本栏里最像的那一段（“%s……”）讲的是别的条目：改跳“%s”里主讲它的那一段，%.1f 秒"
+                  % (sid, _m[1]["text"].strip()[:12], _m[2]["ch"], st["listen"]))
         for _m in LISTEN_HEAD_MOVED[_nh:]:   # 11-15 加：网页和播客热点顺序不同（head_chapter）
             print("“听这一段” %s 是网页第 %d 条热点，播客里讲它的是“%s”（按顺序会跳“%s”）：跳“%s”开头 %.1f 秒"
                   % (sid, n_head + 1, _m[2], _m[1], _m[2], st["listen"]))

@@ -28,6 +28,10 @@ build_v3.py 的 listen_at 只在“要闻”里按文字找，找不到就退回
     网页写 89%、播客念"百分之八十九"；后一段念到长英文名；开讲那一段分数不到六成但比别的条目都像（往前找到它）；
     往前找不走进上一条、不越过开场白；FD_LISTEN_SCORE=off 照旧跳原来那一段。
 
+12-08 加（七）：同一个事件号的"今日一词"算自己人（FD_LISTEN_SAME_EVENT）、本栏只有套话相同时跳主讲段（FD_LISTEN_MAIN）、
+    周末深谈跳第一段人声前而不是桥段音乐开头（FD_LISTEN_VOICE）。文字是编的；从 build_v3.py 里取出找跳点那一截单独跑，
+    不用样期、不组装网页，公开仓库里也能跑。每一处都核对关掉以后和原来一样。
+
 用法（在项目根目录 frontier-daily/ 下）：
     ~/.venvs/frontier-daily/bin/python site/tools/test_listen_jump.py
 草稿在项目外的 ~/.cache/frontier-daily/test_listen_jump/（每次重来）；项目里的文件、测试版/ 下的期目录都不改。
@@ -37,6 +41,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -569,8 +574,90 @@ def judge_cases():
     check(not r.get("跳晚"), "10i. 这一条的话在上一条前面（中间隔着在讲别的条目的）→ 不报（%s）" % r)
 
 
+NEW_1208 = ("FD_LISTEN_SAME_EVENT", "FD_LISTEN_MAIN", "FD_LISTEN_VOICE")
+
+
+def listen_only(items, paras, **env):
+    """只跑 build_v3.py 里找跳点的那一截（从 PARAS 到"7. 视频"之前，和填 ITEM_TEXT 的那一截），返回 {条目: 跳几秒}。
+    items：[(栏目, 事件号, 标题, 摘要)]；paras：[(章, 章开头秒, [(段开口秒, 文字)])]。env：这一次的环境变量，没给的按默认。"""
+    src = open(os.path.join(HERE, "build_v3.py"), encoding="utf-8").read()
+
+    def cut(a, b):
+        return src[src.index(a):src.index(b, src.index(a))]
+    web = {"sections": [{"kind": k, "items": [{"id": i, "title_zh": t, "summary_zh": s}]} for k, i, t, s in items]}
+    g = {"os": os, "re": re, "sys": sys, "json": json, "subprocess": subprocess, "ROOT": ROOT, "SRC": "", "pdir": "", "HAS_POD": False,
+         "WEB": web, "chapters": [{"start": c0, "title_zh": c} for c, c0, _ in paras]}
+    saved = {k: os.environ.pop(k, None) for k in NEW_1208 + ("FD_LISTEN_SCORE", "FD_LISTEN_SENTENCE", "FD_LISTEN_HEADLINE")}
+    os.environ.update(env)
+    try:
+        for a, b in (("def bigr(", "STOP = set("), ("PARAS = []\n", "# ---------------------------------------------------------------- 7. 视频"),
+                     ("def _zh_text(", "STORIES, ORDER = {}, {}")):
+            exec(compile(cut(a, b), "build_v3.py", "exec"), g)
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+    g["HAS_POD"] = True
+    g["PARAS"][:] = [{"ch": c, "t": t, "text": x, "lead": 0.5, "how": "估算"} for c, _, ps in paras for t, x in ps]
+    return {("term" if k == "term" else i): g["listen_at"](k, t + s) for k, i, t, s in items}
+
+
+def kin_main_voice():
+    """13. 12-08 加：同一事件号的"今日一词"、套话得分过门槛、桥段音乐开头。"""
+    print("七、同一事件号算自己人、套话不算讲它、深谈从人声听（FD_LISTEN_SAME_EVENT / MAIN / VOICE）")
+    off = {k: "off" for k in NEW_1208}
+    # 同一个事件号：正条 X1 讲榜单，"今日一词"讲这个词；开讲那一段主要在解释词，和正条只有两处相同
+    items = [("flash", "X1", "青禾实验室测刷分，北岸两款模型最少", "25 道题里，北岸七号刷分率 3%；远山二号 41%。"),
+             ("term", "X1", "今日一词：刷分", "模型找到打分办法的空子拿满分，却没把题目真做出来。"),
+             ("flash", "X2", "星河钱包上线", "星河公司推出钱包，每笔购买都要指纹验证。")]
+    paras = [("开场", 0.0, [(1.0, "欢迎收听。")]),
+             ("快讯", 100.0, [(100.5, "先看付款。星河公司推出钱包，每笔购买都要指纹验证。"),
+                              (110.5, "青禾实验室有个新榜，量的是模型找到打分办法的空子拿满分，却没把题目真做出来。"),
+                              (120.5, "25 道题里，北岸七号刷分率最低，百分之三；远山二号是百分之四十一。")]),
+             ("今日一词", 200.0, [(200.5, "今天的词是刷分。")]), ("结尾", 300.0, [(300.5, "今天就到这里。")])]
+    on, old = listen_only(items, paras), listen_only(items, paras, **off)
+    check(on["X1"] == 110.0 and old["X1"] == 120.0, "13a. 开讲那一段更像同一事件号的今日一词 → 跳开讲段 %s（应为 110.0；关掉 %s，应为 120.0）" % (on["X1"], old["X1"]))
+    check(on["X2"] == old["X2"] == 100.0, "13b. 别的条目不变（%s）" % on["X2"])
+    other = [items[0], ("term", "X9") + items[1][2:], items[2]]
+    check(listen_only(other, paras)["X1"] == 120.0, "13c. 今日一词是别的事件号 → 照旧当别的条目，不往前走")
+    far = [paras[0], ("快讯", 100.0, [paras[1][2][0], (110.5, "换个话题，有人找到打分办法的空子拿满分。"), paras[1][2][2]])] + paras[2:]
+    check(listen_only(items, far)["X1"] == 120.0, "13d. 前一段只和今日一词相同、和正条自己一处都不沾（过渡句）→ 不往前走")
+    out_ch = [paras[0], ("热点一", 50.0, [(50.5, "青禾实验室请北岸出了 25 道题，量刷分，也看有没有空子。"),
+                                          (60.5, "它量的是模型找到打分办法的空子拿满分，却没把题目真做出来。")]),
+              ("今日一词", 200.0, [(200.5, "这个词先放一放。")]), paras[3]]
+    a, b = listen_only(items, out_ch)["term"], listen_only(items, out_ch, **off)["term"]
+    check(a == b == 60.0, "13e. 今日一词落在别的章里 → 不顺着正条往前退（%s，关掉 %s，都应为 60.0）" % (a, b))
+
+    # 套话：Y1 网页在快讯、播客在要闻讲；快讯里 Y2 那一段只有"据……援引两位知情人士"这类话和 Y1 相同
+    items = [("flash", "Y1", "远帆拟推仓库巡检", "据晨报援引两位知情人士，远帆计划下月推出仓库巡检机器人。"),
+             ("flash", "Y2", "青禾自研车载芯片", "据晨报援引两位知情人士，青禾计划明年量产车载芯片，交给南湖工厂代工。")]
+    main_ = ("要闻", 100.0, [(100.5, "据晨报援引知情人士，远帆要推出仓库巡检机器人，下月先在两个城市试。")])
+    paras = [("开场", 0.0, [(1.0, "欢迎收听。")]), main_,
+             ("快讯", 200.0, [(200.5, "据晨报援引两位知情人士，青禾计划明年量产车载芯片，交给南湖工厂代工。")]),
+             ("结尾", 300.0, [(300.5, "今天就到这里。")])]
+    on, old = listen_only(items, paras), listen_only(items, paras, **off)
+    check(on["Y1"] == 100.0 and old["Y1"] == 200.0, "13f. 本栏只有套话相同 → 跳要闻里主讲它的那一段 %s（应为 100.0；关掉 %s，应为 200.0）" % (on["Y1"], old["Y1"]))
+    check(on["Y2"] == old["Y2"] == 200.0, "13g. 那一段真正讲的条目不变（%s）" % on["Y2"])
+    both = paras[:2] + [("快讯", 200.0, paras[2][2] + [(210.5, "远帆计划下月推出仓库巡检机器人。")])] + paras[3:]
+    a, b = listen_only(items, both)["Y1"], listen_only(items, both, **off)["Y1"]
+    check(a == b, "13h. 本栏有一段确实在讲它 → 不挪到别的章（%s，关掉 %s）" % (a, b))
+
+    # 深谈：章开头 200 秒是桥段音乐，人声 205.8 秒进来
+    items = [("deep", "D1", "这一周的深谈", "三种看法。"), ("flash", "Z1", "星河钱包上线", "每笔购买都要指纹验证。")]
+    paras = [("开场", 0.0, [(1.0, "欢迎收听这一周的深谈。")]), ("快讯", 100.0, [(100.5, "星河钱包上线，每笔购买都要指纹验证。")]),
+             ("深谈·来龙去脉", 200.0, [(205.8, "先把时间理一遍。"), (215.0, "再往后看。")]), ("深谈·怎么看", 300.0, [(305.8, "三种看法。")])]
+    on, old = listen_only(items, paras)["D1"], listen_only(items, paras, **off)["D1"]
+    check(on == 205.3 and old == 200.0, "13i. 章前有桥段音乐 → 跳人声前 0.5 秒 %s（应为 205.3；关掉 %s，应为 200.0）" % (on, old))
+    paras[2] = ("深谈·来龙去脉", 200.0, [(200.0, "先把时间理一遍。")])
+    check(listen_only(items, paras)["D1"] == 200.0, "13j. 章前没有桥段 → 不早于章开头，不落进上一章")
+    paras[2] = ("深谈·来龙去脉", 200.0, [])
+    check(listen_only(items, paras)["D1"] == 200.0, "13k. 没有配音记录 → 照旧跳章开头")
+
+
 def main():
     judge_cases()                            # 不用样期、不跑转写模型，先跑
+    kin_main_voice()                         # 同上
     if not os.path.isdir(REAL):
         sys.exit("找不到 %s" % REAL)
     if not os.path.exists(os.path.join(REAL, POD)):
