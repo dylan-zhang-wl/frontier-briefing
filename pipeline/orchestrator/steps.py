@@ -1868,14 +1868,14 @@ def _json_list(out):
 class Report(Step):
     no, key, name = 17, "report", "写本期报告"
     always = True
-    check_text = "00_调度报告.md、花费.json 写成；事件库补记这一期讲过的事；自检.md 末尾补第 10–17 步实际结果（11-09 加）"
+    check_text = "00_调度报告.md、花费.json 写成；事件库补记这一期讲过的事；自检.md 最前面补第 10–17 步实际结果（11-09 加，12-08 从末尾挪到最前）"
     fix_text = "—"
 
     def outputs(self, c):
         return ["00_调度报告.md"]
 
     def plan(self, c):
-        return ["写 00_调度报告.md、花费.json；事件库再入库一次（补记讲过的事）；自检.md 末尾补第 10–17 步实际结果（程序，11-09 加）"]
+        return ["写 00_调度报告.md、花费.json；事件库再入库一次（补记讲过的事）；自检.md 最前面补第 10–17 步实际结果（程序，11-09 加）"]
 
     def run(self, c, how):
         warns = []
@@ -1890,7 +1890,7 @@ class Report(Step):
         return R(DONE, "报告 00_调度报告.md", warns)
 
     def selfcheck(self, c):
-        """11-09 加：自检.md 是第 9 步写的，第 17 步后由程序在末尾补"第 10–17 步实际结果"（selfcheck.py；不用模型，
+        """11-09 加：自检.md 是第 9 步写的，第 17 步后由程序在最前面补"第 10–17 步实际结果"（selfcheck.py；不用模型，
         再跑一次整节换掉）。自检.md 不在就不补。出错只记一条提醒，不挡这一步。返回提醒列表。"""
         from . import selfcheck as SC
         try:
@@ -1906,7 +1906,7 @@ class Report(Step):
             SC.write(c.p("自检.md"), sec)
             return []
         except Exception as e:      # noqa: BLE001
-            return ["自检.md 末尾没补上第 10–17 步实际结果：%s: %s" % (type(e).__name__, e)]
+            return ["自检.md 没补上第 10–17 步实际结果：%s: %s" % (type(e).__name__, e)]
 
 
 STEPS = [Fetch(), Cluster(), Ingest(), Select(), Cards(), Write(), Check(), Review(), Revise(), Images(),

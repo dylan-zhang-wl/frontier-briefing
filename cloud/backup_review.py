@@ -729,7 +729,7 @@ def program_items(iss, script):
                    "（%s；念成几个音节要人耳听，见“要单列核对的读音”）" % where)
 
     # 6 自检说的和实际一致：MiMo 备用写稿那天没有 自检.md（自检是 Claude 主会话第 9 步写的，备用写稿不写它；第 17 步程序只在它
-    # 在的时候往末尾补实际结果），没东西可比。11-21 加：原来交给 MiMo（调用 B），11-17 云端试跑它写"查不了：材料里没有 自检.md"。
+    # 在的时候往里补实际结果），没东西可比。11-21 加：原来交给 MiMo（调用 B），11-17 云端试跑它写"查不了：材料里没有 自检.md"。
     if no_selfcheck(iss):
         mark = read_json(iss.p(gate.BACKUP_MARK), {}) or {}
         look = mark.get("要人看") if isinstance(mark.get("要人看"), list) else []

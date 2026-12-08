@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""自检.md 末尾补"第 10–17 步实际结果"（pipeline/orchestrator/selfcheck.py，fd 第 17 步调用）的测试（2026-11-09 加）。
+"""自检.md 最前面补"第 10–17 步实际结果"（pipeline/orchestrator/selfcheck.py，fd 第 17 步调用）的测试（2026-11-09 加）。
 
-查：这一节写在末尾、再跑一次整节换掉（不越补越长、上面第 9 步写的原样留着）；自检.md 不在就不写；
+查：这一节写在最前面（12-08 以前在末尾）、再跑一次整节换掉（不越补越长、第 9 步写的原样留着）；"请你耳听"列需人工复听、音高仍超出的块；自检.md 不在就不写；
 声音、配图张数和来源、导演版还是老路（旁白谁写的）、花费、验收都从 fd 的步骤记录和文件里取（例子照 11-09 正式运行的记录）；
 第 17 步 Report.selfcheck 出错只记提醒、不抛错。
 用法（在项目根运行）：~/.venvs/frontier-daily/bin/python -m unittest pipeline/test_selfcheck.py
@@ -90,17 +90,51 @@ class Build(unittest.TestCase):
 
 
 class Write(unittest.TestCase):
-    def test_append_then_replace(self):
-        d = Path(tempfile.mkdtemp())
-        p = d / "自检.md"
-        p.write_text(TOP, encoding="utf-8")
+    BODY = TOP.split("\n", 1)[1]                          # 主会话写的原文（不含标题行）
+
+    def file(self, text):
+        p = Path(tempfile.mkdtemp()) / "自检.md"
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    def test_first_then_replace(self):
+        p = self.file(TOP)
         self.assertTrue(SC.write(p, SC.HEAD + "\n\n第一次\n"))
         self.assertTrue(SC.write(p, SC.HEAD + "\n\n第二次\n"))
         s = p.read_text(encoding="utf-8")
-        self.assertTrue(s.startswith(TOP))                         # 第 9 步写的原样留着
-        self.assertEqual(s.count(SC.HEAD), 1)
-        self.assertNotIn("第一次", s)
-        self.assertTrue(s.endswith("第二次\n"))
+        self.assertEqual(s, "# 自检\n\n" + SC.HEAD + "\n\n第二次\n\n" + SC.MARK + "\n" + self.BODY)      # 实际结果在前，原文一字不动
+        self.assertEqual(SC.original(s), ("# 自检\n", self.BODY))
+
+    def test_body_kept_byte_for_byte(self):
+        """第 17 步每次都跑：连写三次，主会话写的（有空行、小标题、没有结尾换行）逐字不变。"""
+        for body in ("\n- 一\n\n\n## 详细记录\n\n提到“" + SC.HEAD + "”也不怕\n### 1\n没有结尾换行", "", "- 只有一行\n\n"):
+            p = self.file("# 自检\n" + body)
+            for k in range(3):
+                SC.write(p, SC.HEAD + "\n\n第 %d 次\n" % k)
+            self.assertEqual(SC.original(p.read_text(encoding="utf-8")), ("# 自检\n", body))
+
+    def test_old_layout_moves_to_front(self):
+        """12-08 以前补在末尾的文件：再跑一次挪到前面，旧的那一节去掉。"""
+        p = self.file(TOP.rstrip("\n") + "\n\n" + SC.HEAD + "\n\n旧的一节\n| 10 | 配图 |\n")
+        SC.write(p, SC.HEAD + "\n\n新的一节\n")
+        s = p.read_text(encoding="utf-8")
+        self.assertNotIn("旧的一节", s)
+        self.assertLess(s.index("新的一节"), s.index("第 1–9 步都做完了"))
+        self.assertTrue(s.endswith(SC.MARK + "\n" + self.BODY))
+
+    def test_no_title(self):
+        p = self.file("- 没写标题\n")
+        SC.write(p, SC.HEAD + "\n\nx\n")
+        SC.write(p, SC.HEAD + "\n\ny\n")
+        self.assertEqual(p.read_text(encoding="utf-8"), SC.HEAD + "\n\ny\n\n" + SC.MARK + "\n- 没写标题\n")
+
+    def test_marker_gone_refuses(self):
+        """“第 9 步时写的”那一行被改掉、分不清原文从哪开始：报错、文件不动，不猜。"""
+        text = "# 自检\n\n" + SC.HEAD + "\n\nx\n\n## 改过的标题\n" + self.BODY
+        p = self.file(text)
+        with self.assertRaises(ValueError):
+            SC.write(p, SC.HEAD + "\n\ny\n")
+        self.assertEqual(p.read_text(encoding="utf-8"), text)
 
     def test_missing_file_not_created(self):
         p = Path(tempfile.mkdtemp()) / "自检.md"
@@ -143,7 +177,82 @@ class ReportStep(unittest.TestCase):
         c.state = None
         w = steps.Report().selfcheck(c)
         self.assertEqual(len(w), 1)
-        self.assertIn("自检.md 末尾没补上", w[0])
+        self.assertIn("自检.md 没补上", w[0])
+
+    def test_first_lines_are_actual(self):
+        """12-03、12-04、12-07、12-08 审片第 6 项：先看到的前 6 行（不算标题）要是实际结果，不是第 9 步写的"没花钱"。"""
+        from orchestrator.listen_page import first_lines
+        d = issue_dir()
+        (d / "自检.md").write_text(TOP, encoding="utf-8")
+        for _ in range(2):
+            self.assertEqual(steps.Report().selfcheck(self.fake_c(d)), [])
+        six = first_lines(d / "自检.md", 6)
+        self.assertIn("先看这一节", six[0])
+        self.assertEqual(six[1], "- 第 10–16 步：都做完")
+        self.assertIn("网页图：要 1 张，有 1 张", six[2])
+        self.assertIn("花费：这一期 Gemini $0.2563", six[4])
+        self.assertFalse([x for x in six if x.startswith("|") or "没花钱" in x])
+
+
+def _row(n, chap, again=False, over=None, unit="块", **kw):
+    return dict({unit: n, "章": chap, "需人工复听": again, "音高": {"超出": over is not None, "偏差半音": over}}, **kw)
+
+
+class Ear(unittest.TestCase):
+    """12-08 加："请你耳听"一行：需人工复听、音高仍超出的块。数照各期 qc.json 的样子造。"""
+
+    def issue(self, files):
+        d = Path(tempfile.mkdtemp())
+        for rel, v in files.items():
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            (d / rel).write_text(v if isinstance(v, str) else json.dumps(v, ensure_ascii=False), encoding="utf-8")
+        return d
+
+    def steps(self, **dr):
+        return dict(STEPS_1109, video={"状态": "做完", "附加": {"视频导演": dict({"结果": "用导演版", "旁白": "导演写"}, **dr)}})
+
+    OLD, NEW = "05_配音/视频旁白_v3/qc.json", "11_视频v3_导演/终版_配音/qc.json"
+
+    def test_1204_and_which_narration(self):
+        pod = {"各块": [_row(1, "开场"), _row(2, "热点一", True, **{"复核念错（请你耳听）": [{"原稿": "问", "转写": "万"}]}), _row(9, "要闻", over=2.02)]}
+        d = self.issue({"05_配音/播客_v3/qc.json": pod, self.OLD: {"各块": [_row(1, "开场", over=1.67)]},
+                        self.NEW: {"各块": [_row(6, "收尾", over=2.39)]}})
+        line = SC.listen_again_line(d, self.steps())
+        self.assertIn("播客 需人工复听 1 块：块 2（热点一）：“问”，音高仍超出 1 块：块 9（要闻） +2.0 半音", line)
+        self.assertIn("视频旁白 需人工复听 0 块，音高仍超出 1 块：块 6（收尾） +2.4 半音", line)        # 成片用导演那份
+        self.assertNotIn("+1.7", line)
+        for st in (self.steps(旁白="退回现行旁白：没过"), self.steps(结果="退回"), STEPS_1109):          # 成片用第 11 步那份
+            self.assertIn("块 1（开场） +1.7 半音", SC.listen_again_line(d, st))
+        self.assertIn("- " + line + "\n", SC.build(d, self.steps(), {}, {}, [], "t"))
+
+    def test_sunday_turns(self):
+        d = self.issue({"05_配音/周日深谈_人声/qc.json": {"各轮": [
+            _row(9, "快讯", over=1.7, unit="轮"), _row(50, "结尾", True, unit="轮"), _row(51, "结尾", unit="轮", 音色需人工听=True),
+            _row(52, "结尾", unit="轮", 跑偏把关={"跑偏": True})]}})
+        line = SC.listen_again_line(d, STEPS_1109)
+        self.assertIn("播客 需人工复听 3 轮：轮 50（结尾）、轮 51（结尾）：音色、轮 52（结尾）：念得跑偏，音高仍超出 1 轮：轮 9（快讯） +1.7 半音", line)
+
+    def test_clean_missing_broken(self):
+        self.assertEqual(SC.listen_again_line(Path("/无"), STEPS_1109), "")                      # 没有配音记录：不写这一行
+        d = self.issue({"05_配音/播客_v3/qc.json": {"各块": [_row(1, "开场")]}, self.OLD: "坏的"})
+        line = SC.listen_again_line(d, STEPS_1109)
+        self.assertIn("播客没有标出来的", line)
+        self.assertIn("视频旁白的配音记录读不出来（05_配音/视频旁白_v3/qc.json）", line)
+        d = self.issue({"05_配音/播客_v3/qc.json": {"各块": ["不是字典"]}})                          # 格式变了：只这一行写没读成
+        self.assertIn("- 请你耳听：配音记录没读成（AttributeError）", SC.build(d, STEPS_1109, {}, {}, [], "t"))
+
+    def test_podcast_failed_or_video_off(self):
+        d = self.issue({"05_配音/播客_v3/qc.json": {"各块": [_row(1, "开场", True)]}, self.OLD: {"各块": [_row(2, "x", True)]}})
+        st = dict(STEPS_1109, voice={"状态": "失败", "附加": {"播客": "没配成", "视频旁白": "MiMo 备用"}})
+        self.assertNotIn("播客", SC.listen_again_line(d, st))                                       # 11-29：旧的播客记录不算数
+        st = dict(STEPS_1109, video={"状态": "跳过", "附加": {"视频开关": "关"}})
+        self.assertNotIn("视频旁白", SC.listen_again_line(d, st))
+
+    def test_steps_line(self):
+        self.assertEqual(SC.steps_line(STEPS_1109), "第 10–16 步：都做完")
+        st = dict(STEPS_1109, images={"状态": "跳过"})
+        st.pop("accept")
+        self.assertIn("第 10 步配图（跳过）、第 16 步验收（没跑）", SC.steps_line(st))
 
 
 # 2026-11-21（11-16、11-17、11-18 审片清单第 6 项）："听这一段"不再一律写"正常"

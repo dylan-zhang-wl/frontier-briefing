@@ -1,20 +1,32 @@
-"""自检.md 末尾补"第 10–17 步实际结果"（2026-11-09 加）。
+"""自检.md 最前面补"第 10–17 步实际结果"（2026-11-09 加，原来补在末尾；2026-12-08 挪到最前）。
 
 为什么要有它：云端的 自检.md 是第 9 步时主会话写的（那时还没配音、没配图、没出视频），第 17 步以后没人更新，
 11-09 那期写着"没配音、没花钱""第 10–17 步这次没跑"，和成品对不上。审片和人看 自检.md 时会被它带偏。
 
-做法：第 17 步（写本期报告）每次跑完，由程序在 自检.md 末尾写一节（只用 fd 的步骤记录 logs/fd_state.json、
+做法：第 17 步（写本期报告）每次跑完，由程序在 自检.md 标题下面写一节（只用 fd 的步骤记录 logs/fd_state.json、
 花费.json、月度账本、06_配图/ 里的文件和 来源.json，不用模型）：第 10–17 步各步的状态和说明、声音、配图张数和来源、
 视频是导演版还是老路（旁白谁写的）、花费、验收。这一节以固定标题开头；再跑一次就整节换掉，不会越补越长。
 自检.md 不在（第 9 步没写）就不补。
+
+2026-12-08 改（12-03、12-04、12-07、12-08 审片第 6 项都不过）：前几行是写稿那次会话第 9 步时写的"云端不配图""这一期花费 $0"，
+程序补的实际结果在一百行以后，先看到的是错的；需人工复听、音高超出的块也没人提。现在：
+  · 这一节放到"# 自检"下面、主会话写的前面；原来写的那段一个字不改，前面加一行标题 MARK，说明是第 9 步时写的、以上面为准；
+  · 这一节里先写几行要点（步骤齐不齐、配图、花费、请你耳听），再放各步的表：审片清单第 6 项看"前 6 行"，
+    试听页（listen_page.first_lines，11-07 起停用）也取前 6 行；
+  · 加"请你耳听"一行：播客和成片用的那份视频旁白，配音记录 qc.json 里标了需人工复听、音高仍超出的块（对谈是轮）；
+  · 老格式（这一节在末尾）的文件再跑第 17 步，会挪到前面。
+放行判定（cloud/release/）不读 自检.md；MiMo 审片（cloud/backup_review.py）整份交给模型，不按位置、标题切。
 """
 import json
 import re
 from pathlib import Path
 
+from .common import EDITIONS
+
 HEAD = "## 第 10–17 步实际结果（程序补写）"
-NOTE = ("上面是第 9 步时写的（那时还没配音、配图、出视频）。这一节是第 17 步后程序按 fd 的步骤记录和期目录里的文件补的，"
-        "不经模型；两边说法不一样时以这一节为准。")
+NOTE = ("先看这一节：它是第 17 步后程序按 fd 的步骤记录和期目录里的文件补的，不经模型。后面“第 9 步时写的”那一段，"
+        "写的时候还没配音、配图、出视频；两边说法不一样时以这一节为准。")
+MARK = "## 第 9 步时写的（那时还没配音、配图、出视频；和上面不一样的，以上面为准）"     # 这一行以后是主会话写的原文；write() 靠它认，别改字
 IMG_EXT = (".png", ".jpg", ".jpeg", ".webp")
 STEP_KEYS = [(10, "images", "配图"), (11, "voice", "配音"), (12, "mix", "混音"), (13, "web", "网页组装"),
              (14, "video", "视频"), (15, "web2", "网页带视频"), (16, "accept", "验收"), (17, "report", "写本期报告")]
@@ -82,15 +94,91 @@ def images_summary(issue, want_web=None, want_vid=None, video_off=False):
     return lines
 
 
+VIDEO_QC = "05_配音/视频旁白_v3/qc.json"               # 第 11 步配的视频旁白
+DIRECTOR_QC = "11_视频v3_导演/终版_配音/qc.json"       # 导演写的旁白重配的那一份（video3_director.py；05_配音/ 里的不动）
+EAR = "（请你耳听）"
+
+
+def _ear_rows(qc):
+    """一份配音记录里要人听的：(单位"块"或"轮", [需人工复听的说法], [音高仍超出的说法])；认不出各块、各轮返回 None。
+    对谈（dialog_tts.py）的"跑偏""音色需人工听"也算进需人工复听，和它自己的"需人工复听轮数"同一个数法。"""
+    unit = "轮" if isinstance((qc or {}).get("各轮"), list) else "块"
+    rows = (qc or {}).get("各" + unit)
+    if not isinstance(rows, list):
+        return None
+    again, pitch = [], []
+    for r in rows:
+        where = "%s %s（%s）" % (unit, r.get(unit), r.get("章") or "没写章名")
+        timbre, odd = r.get("音色需人工听"), (r.get("跑偏把关") or {}).get("跑偏")
+        if r.get("需人工复听") or timbre or odd:
+            words = [str(x.get("名字") or x.get("原稿") or "") for k, v in r.items() if str(k).endswith(EAR) and isinstance(v, list)
+                     for x in v if isinstance(x, dict)]
+            words = [w for w in dict.fromkeys(words) if w]
+            why = (["“%s”" % _cut(w, 12) for w in words[:4]] + (["等 %d 处" % len(words)] if len(words) > 4 else [])
+                   + (["音色"] if timbre else []) + (["念得跑偏"] if odd else []))
+            again.append(where + ("：" + "".join(why) if why else ""))
+        p = r.get("音高") or {}
+        if p.get("超出"):
+            d = p.get("偏差半音")
+            pitch.append(where + (" %+.1f 半音" % d if isinstance(d, (int, float)) else ""))
+    return unit, again, pitch
+
+
+def listen_again_line(issue, steps):
+    """"请你耳听"那一行（2026-12-08 加）：播客、视频旁白各自哪几块需人工复听、哪几块音高仍超出。都按 qc.json 里逐块的记录，
+    只写块号和章名，不写时间（记录里的秒数是没加音乐的人声，和成品对不上）。一份配音记录都没有就返回空字符串。"""
+    issue = Path(issue)
+    v = (steps.get("voice") or {}).get("附加") or {}
+    srcs = []
+    if v.get("播客") != "没配成":
+        have = [issue / e["人声"] / "qc.json" for e in EDITIONS.values()]
+        have = sorted({p for p in have if p.exists()}, key=lambda p: p.stat().st_mtime)
+        if have:
+            srcs.append(("播客", have[-1]))
+    if not video_off(steps) and v.get("视频旁白") != "没配成":
+        dr = ((steps.get("video") or {}).get("附加") or {}).get("视频导演")
+        used = isinstance(dr, dict) and dr.get("结果") == "用导演版" and dr.get("旁白") == "导演写"
+        p = issue / (DIRECTOR_QC if used else VIDEO_QC)
+        if used or p.exists():
+            srcs.append(("视频旁白", p))
+    parts = []
+    for name, p in srcs:
+        got = _ear_rows(_read(p))
+        if got is None:
+            parts.append("%s的配音记录读不出来（%s），没列" % (name, p.relative_to(issue)))
+            continue
+        unit, again, pitch = got
+        bits = ["需人工复听 %d %s%s" % (len(again), unit, "：" + "、".join(again) if again else ""),
+                "音高仍超出 %d %s%s" % (len(pitch), unit, "：" + "、".join(pitch) if pitch else "")]
+        parts.append("%s %s" % (name, "，".join(bits)) if again or pitch else "%s没有标出来的" % name)
+    return "请你耳听（按配音记录 qc.json，机器标的，不一定真有错）：" + "；".join(parts) if parts else ""
+
+
+def steps_line(steps):
+    """第 10–16 步齐不齐一句话（第 17 步就是写这一节的这一步，不算）。"""
+    bad = ["第 %d 步%s（%s）" % (no, name, (steps.get(key) or {}).get("状态") or "没跑")
+           for no, key, name in STEP_KEYS if key != "report" and (steps.get(key) or {}).get("状态") != "做完"]
+    return "第 10–16 步：" + ("都做完" if not bad else "不是“做完”的有 %s，原因见下面的表" % "、".join(bad))
+
+
 def build(issue, steps, costs, month, image_lines, now):
-    """拼这一节（纯函数，好测）。steps：fd_state 的"步骤"；costs：{服务: 美元}；month：ledger.status()（可以是空的）。"""
+    """拼这一节（只读 issue 里的配音记录，别的都由参数给，好测）。steps：fd_state 的"步骤"；costs：{服务: 美元}；month：ledger.status()（可以是空的）。"""
     st = lambda k: steps.get(k) or {}         # noqa: E731
     L = [HEAD, "", "写于 %s（系统时钟，UTC）。%s" % (now, NOTE), ""]
-    L += ["| 步 | 做什么 | 状态 | 说明 |", "|---|---|---|---|"]
-    for no, key, name in STEP_KEYS:
-        r = st(key)
-        L.append("| %d | %s | %s | %s |" % (no, name, r.get("状态") or "没跑", _cut(r.get("说明"), 140).replace("|", "／") or "—"))
-    L.append("")
+    # 要点在前、表在后（12-08）：最容易和第 9 步说法打架的几样——齐不齐、配图、花费——放最前，接着是请你耳听
+    L.append("- " + steps_line(steps))
+    L += ["- " + x for x in image_lines]
+    tot = "、".join("%s $%.4f" % (k, x) for k, x in costs.items() if x) or "没有花钱"
+    mline = ""
+    if month and month.get("上限美元") is not None:
+        mline = "；本月 Gemini 已记 $%.2f / 上限 $%.2f" % (float(month.get("Gemini已记美元") or 0), float(month["上限美元"]))
+    L.append("- 花费：这一期 %s（花费.json）%s" % (tot, mline))
+    try:
+        ear = listen_again_line(issue, steps)
+    except Exception as e:      # noqa: BLE001  配音记录的格式变了也不能连累整节写不出来
+        ear = "请你耳听：配音记录没读成（%s），哪几块需人工复听、音高超出没列，见 qc.json" % type(e).__name__
+    if ear:
+        L.append("- " + ear)
     v = st("voice").get("附加") or {}
     vid = st("video").get("附加") or {}
     dr = vid.get("视频导演")
@@ -106,7 +194,6 @@ def build(issue, steps, costs, month, image_lines, now):
             p = dr["导演旁白配音"]
             voice += "（导演旁白重配 %s 次，%s $%.4f）" % (p.get("次数"), p.get("引擎"), float(p.get("美元") or 0))
     L.append("- " + voice)
-    L += ["- " + x for x in image_lines]
     if video_off(steps):                       # 视频开关关着（2026-11-17 加）
         L.append("- " + VIDEO_OFF_LINE)
     elif not st("video"):
@@ -124,17 +211,16 @@ def build(issue, steps, costs, month, image_lines, now):
     ov = overlap_line(vid)
     if ov:
         L.append("- " + ov)
-    tot = "、".join("%s $%.4f" % (k, x) for k, x in costs.items() if x) or "没有花钱"
-    mline = ""
-    if month and month.get("上限美元") is not None:
-        mline = "；本月 Gemini 已记 $%.2f / 上限 $%.2f" % (float(month.get("Gemini已记美元") or 0), float(month["上限美元"]))
-    L.append("- 花费：这一期 %s（花费.json）%s" % (tot, mline))
     a = st("accept")
     L.append("- 验收：%s%s%s" % (a.get("状态") or "没跑", "，" + _cut(a.get("说明"), 220) if a.get("说明") else "",
                               "；提醒 %d 条（见 00_调度报告.md 第 16 步）" % len(a.get("提醒") or []) if a.get("提醒") else ""))
     lw = listen_line(steps)
     if lw:
         L.append("- " + lw)
+    L += ["", "| 步 | 做什么 | 状态 | 说明 |", "|---|---|---|---|"]
+    for no, key, name in STEP_KEYS:
+        r = st(key)
+        L.append("| %d | %s | %s | %s |" % (no, name, r.get("状态") or "没跑", _cut(r.get("说明"), 140).replace("|", "／") or "—"))
     return "\n".join(L) + "\n"
 
 
@@ -173,17 +259,32 @@ def listen_line(steps):
     return ""
 
 
+def original(text):
+    """自检.md 去掉程序补的那一节，还原成 (标题行, 主会话写的原文)。三种样子：没补过；老格式（这一节在末尾）；现在的格式（在 MARK 前面）。
+    补过、却认不出原文从哪开始（MARK 那行被人改了）就报错，不猜：猜错会把主会话写的删掉。"""
+    lines = text.splitlines(keepends=True)
+    at = lambda h: next((i for i, x in enumerate(lines) if x.rstrip() == h), None)      # noqa: E731
+    title = lines[0] if lines and lines[0].startswith("# ") else ""
+    start, i, m = (1 if title else 0), at(HEAD), at(MARK)
+    if i is None:
+        body = lines[start:]
+    elif m is not None and m > i and not "".join(lines[start:i]).strip():
+        body = lines[m + 1:]
+    elif "".join(lines[start:i]).strip():                 # 老格式：前面是原文，这一节到文件末尾
+        return title, "".join(lines[start:i]).rstrip("\n") + "\n"
+    else:
+        raise ValueError("自检.md 里找不到“第 9 步时写的”那一行标题，分不清哪些是主会话写的，没动")
+    return title, "".join(body)
+
+
 def write(path, section):
-    """把这一节写到 自检.md 末尾；已有这一节就整节换掉（这一节总在最后）。文件不在就不写，返回 False。"""
+    """把这一节写到 自检.md 标题下面、主会话写的原文前面；已有这一节就整节换掉，原文一个字不动。文件不在就不写，返回 False。"""
     p = Path(path)
     if not p.exists():
         return False
-    s = p.read_text(encoding="utf-8")
-    i = s.find("\n" + HEAD)
-    if i < 0 and s.startswith(HEAD):
-        i = 0
-    body = (s[:i] if i >= 0 else s).rstrip("\n")
-    p.write_text(body + "\n\n" + section, encoding="utf-8")
+    title, body = original(p.read_text(encoding="utf-8"))
+    head = title.rstrip("\n") + "\n\n" if title else ""
+    p.write_text(head + section.rstrip("\n") + "\n\n" + MARK + "\n" + body, encoding="utf-8")
     return True
 
 
