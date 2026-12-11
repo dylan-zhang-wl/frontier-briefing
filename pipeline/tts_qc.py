@@ -59,6 +59,16 @@ Slator→Slayter……）；加上第二条以后只命中 11-10 视频 Fable �
 第二个听写模型开着时，"数字不符"先交给它复核（见下一节）：两个新模型都听成原稿那个数，就当转写听错、不重录
 （11-15 视频"十六次"有一次转写成"是 6 次"）；新模型没装好、载入失败时照"数字不符"重录。
 
+量级存疑（2026-12-12 加，magnitude_diffs；只用环境变量 FD_QC_MAGNITUDE 管，没写按开，写 off 和加以前逐字一样）：
+"千、万、亿、百"这类量级字，原稿前面没有阿拉伯数字（"近亿元""超亿元"），或原稿没有量级、转写多出来（"一美元"→"1亿美元"），
+上面"数字单位""数字整数比对"都查不到：12-11 播客"近亿元"转写成"近千亿元"（差一千倍），12-10"超亿元"转写成"超一元"。
+现在原稿和转写对不上的地方只差数字、小数点和量级字，带上两边连着的数字、量级字一起看，量级字不一样、按整个数算值也不一样
+（"约2万4千"和"24000"值一样，不算），就记进结果的"量级存疑"。原稿数字后面带量级的（"1.41亿元""两千亿"）归"数字单位"
+"数字整数比对"管，这里不重复。**只标记、不重录**：不进"原因"，不改"需重录"，不进"数字不符""复核念错"，不占重录次数、不多花钱。
+第二个听写模型开着时交给它复核（类"量级"，按字比，不按拼音：亿和一拼音一样）：两个新模型都听成原稿的值，就当转写听错，
+不写进"请你耳听"；至少一个也不一样、没听清、没复核或没开复核的，调用方在 qc.json 那一块写"量级存疑（请你耳听）"。
+"复核"一栏、"复核念错"不记这一类，复核结果记在"量级存疑"每一处里。
+
 第二个听写模型复核（2026-11-15 加，confirm；fd_开关.json"对稿第二个听写模型"，环境变量 FD_QC_ASR2 优先；没写按关）：
 方案和判法照 11-13 的本机实验（交接文件夹 听写模型实验_1113/实验报告.md）：阿里开源的 SenseVoiceSmall 和 Paraformer-zh。
     · 可疑处（suspects）：原稿和 Whisper 转写按不带声调的拼音比，对不上的每一处（同音字、多音字的另一读音不算）；
@@ -621,6 +631,106 @@ def unit_losses(ref_text, hyp_text, ref=None, hyp=None, ops=None):
         if lost or swapped:
             why = "；".join(([f"少字：{'、'.join(lost)}"] if lost else []) + ([f"换字：{'、'.join(swapped)}"] if swapped else []))
             out.append({"原稿": _join(ref[a:end]), "转写": _join(span), "说明": why})
+    return out
+
+
+# ---------------------------------------------------------------- 量级存疑（2026-12-12 加，规矩见文件头）
+MAGNITUDE_ENV = "FD_QC_MAGNITUDE"
+_MAG_CHARS = {"百": 1e2, "千": 1e3, "万": 1e4, "亿": 1e8}
+
+
+def magnitude_switch():
+    """量级存疑查不查（12-12 加）：只看环境变量 FD_QC_MAGNITUDE，没写、认不出都按开；写 off（关、0、false、no）就关。"""
+    v = str(os.environ.get(MAGNITUDE_ENV) or "").strip().lower()
+    if v in ("off", "0", "false", "no", "关", "关闭", "关掉"):
+        return False, f"环境变量 {MAGNITUDE_ENV}={v}"
+    return True, (f"环境变量 {MAGNITUDE_ENV}={v}" if v else f"没写环境变量 {MAGNITUDE_ENV}，按“开”")
+
+
+def _magish(t):
+    return t in _MAG_CHARS or t == "." or (len(t) == 1 and t.isdigit())
+
+
+def _mag_value(toks):
+    """一串数字、小数点、量级字 → 数值（"2万4千"＝24000、"千亿"＝1e11、单独的"亿"＝1e8）；里面没有数也没有量级字时是 None。"""
+    toks = [t for t in toks if _magish(t)]
+    if not toks:
+        return None
+    total, section, num = 0.0, 0.0, ""
+    for t in toks:
+        if t not in _MAG_CHARS:
+            num += t
+            continue
+        try:
+            v = float(num) if num else None
+        except ValueError:
+            v = None
+        num = ""
+        m = _MAG_CHARS[t]
+        if m < 1e4:                                     # 百、千：只管前面这一个数
+            section += (1.0 if v is None else v) * m
+        elif m == 1e4:                                  # 万：这一节（千、百和零头）一起乘
+            sec = section + (v or 0.0)
+            total += (sec if sec else 1.0) * m
+            section = 0.0
+        else:                                           # 亿：前面所有的一起乘（"1万亿"＝1e12）
+            allv = total + section + (v or 0.0)
+            total, section = (allv if allv else 1.0) * m, 0.0
+    try:
+        tail = float(num) if num else 0.0
+    except ValueError:
+        return None
+    return total + section + tail
+
+
+def _mag_same(a, b):
+    va, vb = _mag_value(a), _mag_value(b)
+    return va is not None and vb is not None and abs(va - vb) <= 1e-9 * max(1.0, abs(va))
+
+
+def magnitude_diffs(ref_text, hyp_text, ref=None, hyp=None, ops=None):
+    """量级字多出、少掉，"数字单位""数字整数比对"查不到的那几处 → [{"原稿", "转写", "起", "止", "转写起", "转写止"}]
+    （原稿、转写各带前后一个字给人看；起止是原稿、转写记号下标，只含数字和量级那一段）。规则见文件头"量级存疑"。"""
+    ref = tokens(ref_text) if ref is None else ref
+    hyp = tokens(hyp_text) if hyp is None else hyp
+    ops = align(ref, hyp) if ops is None else ops
+    pos = _ref_positions(ops)
+    out, s = [], 0
+    while s < len(pos):
+        if pos[s][0] == "E":
+            s += 1
+            continue
+        e = s
+        while e < len(pos) and pos[e][0] != "E":
+            e += 1
+        diff = pos[s:e]
+        bad = [ref[ri] for _, ri, _ in diff if ri is not None] + [hyp[hj] for _, _, hj in diff if hj is not None]
+        a0, a1 = s, e
+        while a0 > 0 and pos[a0 - 1][0] == "E" and _magish(ref[pos[a0 - 1][1]]):
+            a0 -= 1
+        while a1 < len(pos) and pos[a1][0] == "E" and _magish(ref[pos[a1][1]]):
+            a1 += 1
+        s = e
+        if not all(_magish(t) for t in bad):
+            continue                                    # 只管数字、量级字上的差别（千问→千万这类字词归别的项）
+        ris = [ri for _, ri, _ in pos[a0:a1] if ri is not None]
+        hjs = [hj for _, _, hj in pos[a0:a1] if hj is not None]
+        rq, hq = [ref[i] for i in ris], [hyp[j] for j in hjs]
+        r_mag = [t for t in rq if t in _MAG_CHARS]
+        h_mag = [t for t in hq if t in _MAG_CHARS]
+        r_dig = any(t.isdigit() for t in rq)
+        if r_mag == h_mag or _mag_same(rq, hq):
+            continue                                    # 量级字一样（数字本身不同归数字不符），或值一样（2万4千＝24000）
+        if r_dig and r_mag:
+            continue                                    # 原稿是"数字＋量级"：归数字单位、数字整数比对
+        if not r_mag and not h_mag:
+            continue
+        if not ris:
+            continue                                    # 原稿这一段一个字都没有（不会出现：总带着连着的数字或量级字）
+        a, end = ris[0], ris[-1] + 1
+        h0, h1 = (hjs[0], hjs[-1] + 1) if hjs else _span(pos, hyp, a, end, extend_digits=False)
+        out.append({"原稿": _join(ref[max(0, a - 1):end + 1]), "转写": _join(hyp[max(0, h0 - 1):h1 + 1]),
+                    "起": a, "止": end, "转写起": h0, "转写止": h1})
     return out
 
 
@@ -1218,6 +1328,9 @@ def check(ref_text, hyp_text, seconds=None, est_seconds=None):
             todo.append(dict(x, 类="数字"))
     if asr2_on:                                # 11-15：交给第二个听写模型复核的可疑处（调用方 confirm() 去听）
         todo += [dict(x, 类="字词") for x in suspects(R2, H2, numbers=num_on)]
+    mags = magnitude_diffs(ref_text, hyp_text, ref, hyp, ops) if magnitude_switch()[0] else []
+    if mags and asr2_on:                       # 12-12：量级存疑只标记、交给第二个听写模型复核，不进"原因"、不重录
+        todo += [dict(x, 类="量级", 第几处=i) for i, x in enumerate(mags)]
     return {"字错率": round(cer, 4),
             "拼音错误率": round(per, 4) if per is not None else None,
             "原稿字数": len(ref), "转写字数": len(hyp),
@@ -1229,6 +1342,7 @@ def check(ref_text, hyp_text, seconds=None, est_seconds=None):
             **({"数字单位": units} if units else {}),
             **({"英文名漏念": drops} if drops else {}),
             **({"数字不符": [_public(x) for x in nums]} if nums else {}),
+            **({"量级存疑": mags} if mags else {}),
             **({"待复核": todo} if todo else {}),
             "差异": runs, "转写": hyp_text}
 
@@ -1494,7 +1608,7 @@ def _model_verdict(kind, ref, x, win, text):
     R, M = ref[r0:r1], qc_tokens(text or "")
     if not M:
         return "没听清", ""
-    if kind == "数字":
+    if kind in ("数字", "量级"):                # 12-12：量级也按字比（亿和一拼音一样，按拼音比分不出）
         ops = align_fit(R, _as_digits(M))
         M = _as_digits(M)
     else:
@@ -1505,10 +1619,12 @@ def _model_verdict(kind, ref, x, win, text):
     if core and sum(1 for k in core if k in hit) / len(core) < ASR2_MIN_HEARD:
         return "没听清", _join(M)
     a, b = x["起"] - r0, x["止"] - r0
-    h0, h1 = _span(pos, M, a, b, extend_digits=(kind == "数字"))
+    h0, h1 = _span(pos, M, a, b, extend_digits=(kind in ("数字", "量级")))
     heard = _join(M[h0:h1])
     if kind == "数字":
         ok = _same_number(_num_unit(R, a), R[a:b], M[h0:h1])
+    elif kind == "量级":
+        ok = _mag_same(R[a:b], M[h0:h1])
     else:
         ok = all(k in hit for k in range(a, b))
         if ok and x.get("声调"):              # 名字只差声调（11-16 加）：新模型写的字也要和原稿有同一个带声调的读音
@@ -1568,7 +1684,7 @@ def confirm(items, log=print):
                 row["判"] = "没听清"
             done += 1
             rows.append(row)
-            if row["判"] == "念错":
+            if row["判"] == "念错" and x["类"] != "量级":
                 bad.append(row)
         for x, row in zip(todo, rows):     # 数字：只有同音写法才让新模型推翻；念法不同音的，新模型听成原稿也照重录
             if x["类"] == "数字" and row["判"] == "转写听错" and not x.get("同音写法"):
@@ -1588,9 +1704,16 @@ def confirm(items, log=print):
         for row in rows:
             if row["类"] == "数字" and row["判"] in ("没听清", "没复核"):
                 row["说明"] = (row.get("说明", "") + "；" if row.get("说明") else "") + "照数字不符重录"
+        for x, row in zip(todo, rows):         # 12-12：量级存疑的复核结果记回"量级存疑"那一处，不进"复核"、不进原因
+            if x["类"] == "量级" and x.get("第几处") is not None and x["第几处"] < len(res.get("量级存疑") or []):
+                res["量级存疑"][x["第几处"]].update({k: row[k] for k in ("判", "说明", "截取秒", "SenseVoice", "Paraformer")
+                                                  if k in row})
+        rows = [row for x, row in zip(todo, rows) if x["类"] != "量级"]
+        todo = [x for x in todo if x["类"] != "量级"]
         res["原因"] = reasons
         res["需重录"] = bool(reasons)
-        res["复核"] = rows
+        if rows or "复核" in res:              # 12-12：只有量级存疑的一条不加空的"复核"（没有量级存疑时和以前一样）
+            res["复核"] = rows
         if bad:
             res["复核念错"] = bad
         else:
@@ -1631,6 +1754,10 @@ def listen_fields(result):
         out["数字不符（请你耳听）"] = result["数字不符"]
     if result.get("复核念错"):
         out["复核念错（请你耳听）"] = [{k: v for k, v in x.items() if k != "各模型"} for x in result["复核念错"]]
+    mags = [{k: v for k, v in x.items() if k not in ("起", "止", "转写起", "转写止")}
+            for x in result.get("量级存疑") or [] if x.get("判") != "转写听错"]
+    if mags:                                   # 12-12：量级存疑只标记，两个新模型都听成原稿的不写
+        out["量级存疑（请你耳听）"] = mags
     return out
 
 
