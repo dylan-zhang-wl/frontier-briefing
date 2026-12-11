@@ -68,6 +68,10 @@ MiMo 的行内标记（如"（轻笑）""（温柔 活泼）"，括号里只有�
       数字不符、第二个听写模型复核判念错（11-15 加，fd_开关.json 两个开关，规则见 tts_qc.py 文件头）：这一块最多重录 2 次
       （tts_qc.MISREAD_RETAKES；只因为这两项要重录时预算不够就不录、不报错），重录后选用的那条还在，qc.json 那一块写
       "数字不符（请你耳听）""复核念错（请你耳听）"；每一条的"复核"记着两个新模型各听到了什么。开关关着时和以前一样。
+      挑条先比事实错（12-12 加，pick_take；只用环境变量 FD_QC_PICK_FACTS 管，没写按开，写 off 和加以前逐字一样）：
+      几条里挑一条时，过了"需不需要重录"和音色、音高超没超线、语速要不要重录这几道线以后，先比"事实错"几处
+      （数字单位＋数字不符＋复核判念错的字词，fact_issues），少的赢，再比音高离参考多远。只改挑哪一条，不多录、不多花钱。
+      为什么：12-09 块 8、12-10 块 7 两次选中了有数字错的那条（另一条没有这个错、音高也在线内），因为它音高近一点。
 音高把关（11-01 加，命令行默认开）：同一个声音每次合成的音高会漂。每块配完量音高中位数，和声音档案
       （voice_profile.json 各声音的"参考"）里的参考音高比，差超过 1.5 个半音就重录，最多再录 2 次，挑最接近的；
       语速和参考差超过一成在 qc.json 里标出来。阈值在档案的"音高把关"里；--pitch-ref off 关掉、给数字就用那个 Hz。
@@ -106,6 +110,7 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -1153,12 +1158,37 @@ def rate_failed(x):
     return (x.get("语速判") or {}).get("处理") == "重录"
 
 
+PICK_FACTS_ENV = "FD_QC_PICK_FACTS"
+
+
+def pick_facts_switch():
+    """挑条先比事实错（12-12 加）开没开：只看环境变量 FD_QC_PICK_FACTS，没写、认不出都按开；写 off（关、0、false、no）就关，
+    和加这一项以前逐字一样。返回 (开着没有, 从哪来的一句话)。"""
+    v = str(os.environ.get(PICK_FACTS_ENV) or "").strip().lower()
+    if v in Q._OFF:
+        return False, f"环境变量 {PICK_FACTS_ENV}={v}"
+    return True, (f"环境变量 {PICK_FACTS_ENV}={v}" if v else f"没写环境变量 {PICK_FACTS_ENV}，按“开”")
+
+
+def fact_issues(res):
+    """这一条对稿结果里"事实错"有几处（12-12 加，挑条用）：数字单位丢了或换了＋数字不符＋第二个听写模型判念错的字词。
+    复核念错里"类"是数字的那几处同时也在"数字不符"里，只算一次。没对稿、没有这几项时是 0。"""
+    if not res:
+        return 0
+    n = len(res.get("数字单位") or []) + len(res.get("数字不符") or [])
+    return n + sum(1 for x in res.get("复核念错") or [] if x.get("类") != "数字")
+
+
 def pick_take(takes, qc=True, extra=None):
     """几条里挑一条（tts.py、dialog_tts.py 共用）。先看对稿（需不需要重录）；再看 extra(x)（dialog_tts 的 MiMo 跑偏，没有就跳过）；
     再看音色：有音色过线的，就只在过线的里挑，取音高离参考最近的（音高过线的自然排在前面），再看最大一处多念／漏念、字错率；
-    一条音色都没过线，就取音色相似度最高的（调用方标"音色需人工听"）。没有音高、音色把关时和原来的挑法完全一样。"""
+    一条音色都没过线，就取音色相似度最高的（调用方标"音色需人工听"）。没有音高、音色把关时和原来的挑法完全一样。
+    12-12 加（挑条先比事实错，FD_QC_PICK_FACTS，没写按开）：比音高离参考多远之前，先比音高有没有超线（量了语速时本来就比），
+    再比事实错几处（fact_issues），少的赢。只排在音色、音高超线、语速这几道线后面，所以"要不要再录"的判断和以前一样，
+    只在都过了线的几条里换挑法；关掉时和以前逐字一样。"""
     any_ok = any(not timbre_failed(x) for x in takes if not x.get("废条"))
     has_rate = any(x.get("语速判") for x in takes)      # 第十轮：量了语速才多看两样——音高有没有超出、语速要不要重录（没量时和原来一样）
+    facts = bool(qc) and pick_facts_switch()[0]
     # 11-14：废条（时长超过估计 2 倍、没转写、没量）紧跟在"需不需要重录"后面，排在所有转写过的条后面；没有废条时这一位都是 False，挑法和原来一样
 
     def k(x):
@@ -1168,6 +1198,8 @@ def pick_take(takes, qc=True, extra=None):
         e = (extra(x),) if extra else ()
         r = (bool((x.get("音高") or {}).get("超出")), rate_failed(x)) if has_rate else ()
         w = (bool(x.get("废条")),)
+        if facts:          # 12-12：音高超线（没量语速时补上这一位）之后、音高离参考多远之前，先比事实错几处
+            r = (r if has_rate else (bool((x.get("音高") or {}).get("超出")),)) + (fact_issues(x["qc"]),)
         if any_ok:
             return (b[0],) + w + e + (timbre_failed(x),) + r + (dev, b[1], b[2])
         return (b[0],) + w + e + (-((x.get("音色") or {}).get("相似度") or 0.0),) + r + (dev, b[1], b[2])
