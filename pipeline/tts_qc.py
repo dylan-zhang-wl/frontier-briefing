@@ -690,9 +690,10 @@ def _mag_same(a, b):
 
 def magnitude_diffs(ref_text, hyp_text, ref=None, hyp=None, ops=None):
     """量级字多出、少掉，"数字单位""数字整数比对"查不到的那几处 → [{"原稿", "转写", "起", "止", "转写起", "转写止"}]
-    （原稿、转写各带前后一个字给人看；起止是原稿、转写记号下标，只含数字和量级那一段）。规则见文件头"量级存疑"。"""
-    ref = tokens(ref_text) if ref is None else ref
-    hyp = tokens(hyp_text) if hyp is None else hyp
+    （原稿、转写各带前后一个字给人看；起止是 qc_tokens 记号下标——和复核 confirm() 用的同一套——只含数字和量级那一段）。
+    规则见文件头"量级存疑"。"""
+    ref = qc_tokens(ref_text) if ref is None else ref
+    hyp = qc_tokens(hyp_text) if hyp is None else hyp
     ops = align(ref, hyp) if ops is None else ops
     pos = _ref_positions(ops)
     out, s = [], 0
@@ -1328,7 +1329,9 @@ def check(ref_text, hyp_text, seconds=None, est_seconds=None):
             todo.append(dict(x, 类="数字"))
     if asr2_on:                                # 11-15：交给第二个听写模型复核的可疑处（调用方 confirm() 去听）
         todo += [dict(x, 类="字词") for x in suspects(R2, H2, numbers=num_on)]
-    mags = magnitude_diffs(ref_text, hyp_text, ref, hyp, ops) if magnitude_switch()[0] else []
+    mags = []
+    if magnitude_switch()[0]:                  # 12-12：用 qc_tokens 的记号，起止和复核截音频对得上
+        mags = magnitude_diffs(ref_text, hyp_text, *((R2, H2, align(R2, H2)) if (num_on or asr2_on) else ()))
     if mags and asr2_on:                       # 12-12：量级存疑只标记、交给第二个听写模型复核，不进"原因"、不重录
         todo += [dict(x, 类="量级", 第几处=i) for i, x in enumerate(mags)]
     return {"字错率": round(cer, 4),
