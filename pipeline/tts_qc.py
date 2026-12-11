@@ -103,6 +103,13 @@ Slator→Slayter……）；加上第二条以后只命中 11-10 视频 Fable �
 凡能抓到"主干"的规矩（比如 Whisper 一错就重录，或者只认韵母不同）都会把这几处变成重录。回放用的又是网页上的混音版（带配乐），
 正式对稿听的是纯人声，成品里没有纯人声，换成纯人声两个新模型会不会听出"主观"核不了。这一类只能靠审片和耳听兜底。
 
+转写幻觉句（2026-12-12 加，strip_noise；只用环境变量 FD_QC_NOISE 管，没写按开，写 off 和加以前逐字一样）：
+Whisper 在片尾、段尾常凭空冒出几句固定的话（"请不吝点赞 订阅 转发 打赏支持明镜与点点栏目""优优独播剧场——YoYo Television
+Series Exclusive""明镜需要您的支持"），12-06、12-09、12-10、12-11 四期都有；12-09 播客块 7 第 2 条因此判了"多念：一处多出
+20 个字"、要重录。现在 check() 对稿前先把 NOISE_PHRASES 里的整句从转写里去掉，结果里记"去掉幻觉句"（去掉了哪几句）。
+只去整句：去掉标点、空格、大小写、繁简以后整句一字不差才算，半句不算；原稿里本来就有这句话的不去。去掉以后"转写"存的是
+去掉以后的那份；复核截音频要按 Whisper 分段对时间（whisper_times），这时各段也照同一规矩去掉，字数对得上。
+
 Whisper 设置（用户定）：mlx-community/whisper-large-v3-turbo，language=zh，
 condition_on_previous_text=False（不拿上一句当提示，避免它自己陷入复读、把正常音频误判成多念）。
 用 digital-human 的环境跑命令行，HF_HUB_OFFLINE=1 只用本机已下载的模型。
@@ -269,6 +276,63 @@ def normalize(text):
 
 def tokens(text):
     return re.findall(r"[a-z]+|\d|[%.]|[\u3400-\u9fff]", normalize(text))
+
+
+# ---------------------------------------------------------------- 转写幻觉句（2026-12-12 加，规矩见文件头）
+NOISE_ENV = "FD_QC_NOISE"
+NOISE_PHRASES = (                       # 长的在前：整句先去，剩下单独冒出来的半句（也是整句）再去
+    "优优独播剧场——YoYo Television Series Exclusive",
+    "请不吝点赞 订阅 转发 打赏支持明镜与点点栏目",
+    "明镜需要您的支持 欢迎订阅明镜",
+    "YoYo Television Series Exclusive",
+    "优优独播剧场",
+    "明镜需要您的支持",
+)
+
+
+def noise_switch():
+    """转写幻觉句去不去（12-12 加）：只看环境变量 FD_QC_NOISE，没写、认不出都按开；写 off（关、0、false、no）就关。"""
+    v = str(os.environ.get(NOISE_ENV) or "").strip().lower()
+    if v in ("off", "0", "false", "no", "关", "关闭", "关掉"):
+        return False, f"环境变量 {NOISE_ENV}={v}"
+    return True, (f"环境变量 {NOISE_ENV}={v}" if v else f"没写环境变量 {NOISE_ENV}，按“开”")
+
+
+def _noise_key(text):
+    """比整句用的样子：每个汉字、字母、数字一个字（繁转简、全角转半角、小写），标点和空格不算；
+    返回 (样子, 每个字在原文里的下标)。"""
+    keys, where = [], []
+    for i, c in enumerate(text):
+        k = unicodedata.normalize("NFKC", c)
+        if _T2S and len(k) == 1:
+            k = _T2S.convert(k)
+        k = k.lower()
+        if len(k) == 1 and (k.isalnum() or "\u3400" <= k <= "\u9fff"):
+            keys.append(k)
+            where.append(i)
+    return "".join(keys), where
+
+
+_NOISE_KEYS = [_noise_key(x)[0] for x in NOISE_PHRASES]
+
+
+def strip_noise(hyp_text, ref_text=""):
+    """从转写里去掉 NOISE_PHRASES 里的整句（去掉标点、空格、大小写、繁简以后一字不差才算）；原稿里本来就有的那句不去。
+    返回 (去掉以后的转写, [去掉的原文, ...])。"""
+    ref_key = _noise_key(ref_text or "")[0]
+    removed, text = [], hyp_text or ""
+    for pk in _NOISE_KEYS:
+        if not pk or pk in ref_key:
+            continue
+        while True:
+            key, where = _noise_key(text)
+            j = key.find(pk)
+            if j < 0:
+                break
+            a, b = where[j], where[j + len(pk) - 1] + 1
+            removed.append(text[a:b])
+            text = text[:a] + text[b:]
+    return text, removed
 
 
 # ---------------------------------------------------------------- 比对
@@ -1176,7 +1240,11 @@ def suspects(ref, hyp, numbers=True, gap=1, names=None):
 def check(ref_text, hyp_text, seconds=None, est_seconds=None):
     """返回对稿结果字典；"需重录" 为 True 表示有多念、漏念、整体对不上，或专名转写成了已知误读（11-09 加；
     清单标了"只提醒"的名字不算，只记进"专名读音"），或数字后面的单位字少了、换了（11-09 晚加，记进"数字单位"），
-    或读音表里的英文名整个没念出来（11-10 加，记进"英文名漏念"）。"""
+    或读音表里的英文名整个没念出来（11-10 加，记进"英文名漏念"）。
+    12-12 加：对稿前先去掉转写幻觉句（strip_noise，FD_QC_NOISE），去掉了就记"去掉幻觉句"，"转写"存去掉以后的。"""
+    noise = []
+    if noise_switch()[0]:
+        hyp_text, noise = strip_noise(hyp_text, ref_text)
     ref, hyp = tokens(ref_text), tokens(hyp_text)
     ops = align(ref, hyp)
     cnt = {k: sum(1 for o in ops if o[0] == k) for k in "SDI"}
@@ -1230,7 +1298,7 @@ def check(ref_text, hyp_text, seconds=None, est_seconds=None):
             **({"英文名漏念": drops} if drops else {}),
             **({"数字不符": [_public(x) for x in nums]} if nums else {}),
             **({"待复核": todo} if todo else {}),
-            "差异": runs, "转写": hyp_text}
+            "差异": runs, "转写": hyp_text, **({"去掉幻觉句": noise} if noise else {})}
 
 
 def _number_reason(x):
@@ -1384,9 +1452,10 @@ def asr2_warm():
         _ASR2_ONE.start()
 
 
-def whisper_times(src, n):
+def whisper_times(src, n, strip=False):
     """转写每个记号的 (起秒, 止秒)：src 是 Whisper 的 json 文件（按分段的起止时间，段里按记号数平分），
-    或者已经算好的列表。和 n（转写记号数）对不上时按比例对过去。读不了返回 None。"""
+    或者已经算好的列表。和 n（转写记号数）对不上时按比例对过去。读不了返回 None。
+    strip（12-12 加）：对稿时去掉过幻觉句的，各段也先去掉同样的整句再数记号，和"转写"对得上。"""
     if isinstance(src, (list, tuple)):
         times = list(src)
     else:
@@ -1396,7 +1465,7 @@ def whisper_times(src, n):
             return None
         times = []
         for seg in d.get("segments") or []:
-            tk = tokens(seg.get("text") or "")
+            tk = tokens(strip_noise(seg.get("text") or "")[0] if strip else (seg.get("text") or ""))
             s, e = float(seg.get("start") or 0), float(seg.get("end") or 0)
             for i in range(len(tk)):
                 times.append((s + (e - s) * i / len(tk), s + (e - s) * (i + 1) / len(tk)))
@@ -1530,7 +1599,7 @@ def confirm(items, log=print):
         if not todo or not on:
             continue
         ref, hyp = qc_tokens(ref_text), qc_tokens(res.get("转写") or "")
-        times = whisper_times(src, len(hyp))
+        times = whisper_times(src, len(hyp), strip=bool(res.get("去掉幻觉句")))
         rows, bad = [], []
         for x in todo:
             row = {"类": x["类"], "原稿": x["原稿"], "转写": x["转写"], **({"按声调比": True} if x.get("声调") else {})}
