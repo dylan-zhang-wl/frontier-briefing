@@ -49,6 +49,18 @@ class SameToneless(unittest.TestCase):
             self.assertEqual(LP.judge(a, b), LP.SAME, (a, b))
         self.assertEqual(LP.common_readings("长"), {"zhang", "chang"})
 
+    def test_word_reading_wrong_falls_back_to_chars(self):
+        # 12-11 审片 [7]：pypinyin 词组库里"质朴"挂成 zhi piao，整词比对不上；逐字常见读音"朴"有 pu，算同音（12-12 加）
+        self.assertEqual(LP.judge("智谱", "质朴"), LP.SAME)
+        self.assertEqual(LP.judge("质朴", "智谱"), LP.SAME)
+        self.assertEqual(LP.judge("谱", "朴"), LP.SAME)
+        # 逐字比也不收罕见读音、不收声母韵母不同的
+        self.assertEqual(LP.judge("在过冬", "才果冻"), LP.DIFF)
+        self.assertEqual(LP.judge("智谱", "智普"), LP.SAME)
+        self.assertEqual(LP.judge("智谱", "知否"), LP.DIFF)
+        self.assertEqual(LP.judge("字节", "智节"), LP.DIFF)
+        self.assertEqual(LP.judge("铺路", "暴露"), LP.DIFF)      # 暴 默认 bao；pu 只在"一暴十寒"里，不拿来比
+
     def test_latin_and_digits(self):
         self.assertEqual(LP.judge("3.8", "3.0"), LP.LATIN)
         self.assertEqual(LP.judge("Claude", "claude"), LP.SAME)
