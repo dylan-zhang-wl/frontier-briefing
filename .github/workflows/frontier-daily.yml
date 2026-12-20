@@ -903,7 +903,7 @@ jobs:
           D="测试版/$DAY"
           # 告诉审片这一期是测试还是正式（11-09 改：原来不分情况一律说"云端测试"，正式那次会让审片按测试的标准放过缺图、换声音）
           if [ "$GEMINI_MODE" = "default" ]; then
-            VOICE_NOTE="配音按正式用 Gemini 主声音；本月 Gemini 花到上限 90% 时程序会整期改用 MiMo 备用声音，要照实写明这一期实际用的是哪种声音"
+            VOICE_NOTE="配音按正式用 Gemini 主声音；本月 Gemini 剩的钱不够录一整期时程序会整期改用 MiMo 备用声音，要照实写明这一期实际用的是哪种声音"
           else
             VOICE_NOTE="配音按命令行 --use-backup 用 MiMo 备用声音，这是本次设定"
           fi

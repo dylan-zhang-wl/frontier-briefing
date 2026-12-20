@@ -953,7 +953,7 @@ class Voice(Step):
     adopt, stale_rerun = True, True
     timeout = 5400
     check_text = ("配音程序自己的把关：对稿（多念漏念、字错率）、音高、音色、句子级找平、语速、成片时长；"
-                  "fd 另管钱：本月 Gemini 到上限 90% 就整期走 MiMo 备用，这一期最多花 --budget-usd")
+                  "fd 另管钱：本月 Gemini 剩的钱不够录一整期就整期走 MiMo 备用，这一期最多花 --budget-usd")
     fix_text = ("Gemini 出错或超预算：换 MiMo 备用（Shirley、Dylan 自己的复刻）；备用也不行：这一期出'数据版'（网页不带播客），"
                 "报告开头写明；稿子长短不合要求（配音前估）：停，退回写稿；项目是禁用的那个：停，叫人")
 
@@ -975,8 +975,10 @@ class Voice(Step):
         backup, why = False, ""
         if c.force_backup:
             backup, why = True, "命令行要求用备用"
-        elif st["到90%"]:
-            backup, why = True, "本月 Gemini 已记 $%.2f，到上限 $%.2f 的 %.0f%%" % (spent, cap, 100 * st["比例"])
+        elif cap > 0 and round(cap - spent, 4) < st["录一期要留美元"] - c.ledger.issue_total("Gemini"):
+            # 这一期已经花掉的要扣掉：录完再回头重做这一步时，已录的走缓存、不再花钱，不该因此整期换声音
+            backup, why = True, "本月 Gemini 已记 $%.2f、上限 $%.2f，剩 $%.2f 不够录一整期（要留 $%.2f）" % (
+                spent, cap, max(0.0, cap - spent), st["录一期要留美元"])
         avail = 0.0 if c.offline else max(0.0, min(c.budget - c.ledger.issue_total("Gemini"), cap - spent))
         if not backup and not c.offline and avail < 0.02:
             backup, why = True, "这一期或本月剩下的钱不够（还剩 $%.3f）" % avail

@@ -9,7 +9,7 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
-from .common import CACHE, read_json, write_json, iso, now_utc, monthly_cap, rel
+from .common import CACHE, read_json, write_json, iso, now_utc, issue_reserve, monthly_cap, rel
 
 SERVICES = ("Gemini", "MiMo", "Codex", "Claude")
 CHUNKS = CACHE / "tts" / "chunks"
@@ -65,7 +65,8 @@ class Ledger:
         spent = self.month_total("Gemini")
         return {"本月": self.month, "Gemini已记美元": spent, "上限美元": cap,
                 "比例": (spent / cap) if cap else 0.0, "账本": str(self.month_file),
-                "到90%": cap > 0 and spent >= 0.9 * cap}
+                "剩下美元": round(cap - spent, 4), "录一期要留美元": issue_reserve(),
+                "不够一期": cap > 0 and round(cap - spent, 4) < issue_reserve()}
 
     # ---- 写
     def add(self, step, service, usd=0.0, source="", note="", **extra):

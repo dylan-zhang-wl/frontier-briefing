@@ -363,6 +363,16 @@ def monthly_cap():
         return 8.0
 
 
+def issue_reserve():
+    """本月至少还剩多少美元，才用 Gemini 主声音开录一整期（2026-12-20 用户定；原来是花到月上限九成就换备用）。
+    不是花光才换：录到一半没钱，整期会用备用声音重录，前面花的就白费了。0.55＝12 月最贵的一期（$0.544）往上取整。"""
+    v = (read_json(PROFILE, {}) or {}).get("本月剩多少美元才用 Gemini 录一整期")
+    try:
+        return max(0.0, float(v))
+    except (TypeError, ValueError):
+        return 0.55
+
+
 # ---------------------------------------------------------------- 版别：每一版用哪份写稿指令、稿子叫什么、配音放哪
 WEEKDAY_ZH = "一二三四五六日"
 EDITIONS = {

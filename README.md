@@ -83,7 +83,7 @@
 | 云端电脑 | GitHub Actions | GitHub Free，每月约 2,000 分钟 | — |
 | 网站 | Cloudflare Worker（只管 `/frontier` 的小程序） | Cloudflare 免费档 | 不发布，网站继续显示上一期 |
 
-**花钱的上限**：配音每期 $0.6、每月 $8（`pipeline/voice_profile.json`），程序不许调高；到月上限九成（$7.2）整期改用备用声音，照常发布、邮件注明。Google Cloud 项目 `gen-lang-client-0665640995`（另一个不许用的 Google Cloud 项目）任何环节都不用，程序每次配音请求前会拦（`pipeline/tts_engines.py`）。
+**花钱的上限**：配音每期 $0.6、每月 $8（`pipeline/voice_profile.json`），程序不许调高；本月剩的钱不够录一整期（少于 $0.55，12-20 用户定；原来是花到九成就换）才整期改用备用声音，照常发布、邮件注明。Google Cloud 项目 `gen-lang-client-0665640995`（另一个不许用的 Google Cloud 项目）任何环节都不用，程序每次配音请求前会拦（`pipeline/tts_engines.py`）。
 
 ## 四、云端怎么跑
 
@@ -189,6 +189,7 @@ export PYTHONDONTWRITEBYTECODE=1                                # 仓库在 iClo
 PY=~/.venvs/frontier-daily/bin/python
 $PY -m unittest pipeline/test_fd_motion.py                     # pipeline/ 下还有 test_lexicon_check、test_spoken_numbers 等
 $PY -m unittest pipeline/test_tts_qc_numbers.py pipeline/test_tts_qc_asr2.py   # 对稿数字整数比对、第二个听写模型复核（假的听写进程，不载模型）
+$PY -m unittest pipeline/test_fd_voice_reserve.py              # 剩的钱够录一整期才用 Gemini，不够整期换备用（假账本）
 $PY -m unittest pipeline/test_dialog_time.py                    # 备用声音重录看时间（假引擎、假时钟；要 ffmpeg，约两分钟）
 $PY site/tools/test_video3_director.py                          # site/tools/ 下 test_*.py 同理
 python3 -m unittest discover -s cloud/release/tests -v          # 放行、邮件、耳听点选结果存回私有仓库

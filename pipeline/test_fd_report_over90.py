@@ -26,8 +26,8 @@ if str(PIPE) not in sys.path:
 from orchestrator import report, steps  # noqa: E402
 
 HUMAN = "05_配音/播客_v3"
-USED = "——**到 90% 了，配音已改走 MiMo 备用**"
-NEXT = "——**到 90% 了：这一期配音用的是主声音（Gemini），从下一期起改走 MiMo 备用**"
+USED = "——**本月剩的钱不够录一整期了，配音已改走 MiMo 备用**"
+NEXT = "——**本月剩的钱不够再录一整期了：这一期配音用的是主声音（Gemini），从下一期起改走 MiMo 备用**"
 
 
 class FakeState:
@@ -44,7 +44,7 @@ def gemini_voice():
 
 
 def backup_voice():
-    why = "本月 Gemini 已记 $7.25，到上限 $8.00 的 91%"
+    why = "本月 Gemini 已记 $7.50、上限 $8.00，剩 $0.50 不够录一整期（要留 $0.55）"
     return {"状态": steps.DONE, "说明": "播客：MiMo 备用；视频旁白：MiMo 备用",
             "附加": {"决定": {"用备用": True, "原因": why}, "播客": "MiMo 备用", "视频旁白": "MiMo 备用", "视频引擎": "mimo"}}
 
@@ -59,8 +59,8 @@ class Over90(unittest.TestCase):
         c.state = FakeState(rec)
         c.p = lambda x: issue / x
         c.again.return_value = "./fd run"
-        c.ledger.status.return_value = ({"Gemini已记美元": 7.25, "上限美元": 8.0, "比例": 0.906, "到90%": True} if over else
-                                        {"Gemini已记美元": 1.0, "上限美元": 8.0, "比例": 0.125, "到90%": False})
+        c.ledger.status.return_value = ({"Gemini已记美元": 7.25, "上限美元": 8.0, "比例": 0.906, "剩下美元": 0.5, "录一期要留美元": 0.55, "不够一期": True} if over else
+                                        {"Gemini已记美元": 1.0, "上限美元": 8.0, "比例": 0.125, "剩下美元": 7.0, "录一期要留美元": 0.55, "不够一期": False})
         c.ledger.issue_total.return_value = 0.465
         c.ledger.month_total.return_value = 7.25
         c.ledger.issue_data.return_value = {}
@@ -107,7 +107,7 @@ class Over90(unittest.TestCase):
         v["附加"].update({"视频旁白": "MiMo 备用", "视频引擎": "mimo"})
         with tempfile.TemporaryDirectory() as d:
             n = self.note(d, {"voice": v})
-        self.assertEqual(n, "——**到 90% 了：这一期视频旁白用的是 MiMo 备用，从下一期起配音整期改走 MiMo 备用**")
+        self.assertEqual(n, "——**本月剩的钱不够再录一整期了：这一期视频旁白用的是 MiMo 备用，从下一期起配音整期改走 MiMo 备用**")
 
     def test_step14_own_switch_counts(self):
         """第 14 步自己改走备用（附加.视频引擎）也算这一期视频旁白用了备用。"""

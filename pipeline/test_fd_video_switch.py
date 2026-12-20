@@ -271,7 +271,7 @@ class Header(unittest.TestCase):
         c = mock.Mock(day="2026-11-16", issue=Path("/x/2026-11-16"), default_issue=False, edition="weekday",
                       ed={"名字": "工作日版"}, db=Path("/x/db"), ledger_dir=Path("/x/l"), offline=True, lenient=False,
                       skip_images=False, dry_run=False)
-        c.ledger.status.return_value = {"Gemini已记美元": 0.0, "上限美元": 8.0, "比例": 0.0, "到90%": False}
+        c.ledger.status.return_value = {"Gemini已记美元": 0.0, "上限美元": 8.0, "比例": 0.0, "剩下美元": 7.0, "录一期要留美元": 0.55, "不够一期": False}
         for env, want in ((None, False), ("off", True)):
             buf = io.StringIO()
             with Env(env, None), contextlib.redirect_stdout(buf):

@@ -55,7 +55,7 @@ def backup_used(c, st):
 
 
 def over90_note(c, st):
-    """月度 Gemini 到 90% 时，花费那一行后面那句（11-28 改）。原来只要过 90% 就写"配音已改走 MiMo 备用"，
+    """本月 Gemini 剩的钱不够录一整期时，花费那一行后面那句（11-28 改；12-20 以前的线是月上限九成，下面的"90%"说的是那时）。原来只要过 90% 就写"配音已改走 MiMo 备用"，
     11-25 那期是用 Gemini 配完才过 90%（第 11 步"播客：主声音；视频旁白：主声音"），11-28 周六只跑到第 3 步、
     根本没配音，也都写了这句。现在按这一期实际用的声音写：整期改走或两路都用了备用写"已改走"；只一路用了备用写清是哪一路；
     都没用、而且记录里确有一路是主声音配的写"从下一期起改走"；这一期没跑配音（没有第 11 步的记录），或者查不出用的是
@@ -64,11 +64,11 @@ def over90_note(c, st):
     if not ran:
         return ""
     if whole or len(used) >= tracks:
-        return "——**到 90% 了，配音已改走 MiMo 备用**"
+        return "——**本月剩的钱不够录一整期了，配音已改走 MiMo 备用**"
     if used:
-        return "——**到 90%% 了：这一期%s用的是 MiMo 备用，从下一期起配音整期改走 MiMo 备用**" % used[0]
+        return "——**本月剩的钱不够再录一整期了：这一期%s用的是 MiMo 备用，从下一期起配音整期改走 MiMo 备用**" % used[0]
     if main:
-        return "——**到 90% 了：这一期配音用的是主声音（Gemini），从下一期起改走 MiMo 备用**"
+        return "——**本月剩的钱不够再录一整期了：这一期配音用的是主声音（Gemini），从下一期起改走 MiMo 备用**"
     return ""
 
 
@@ -117,7 +117,7 @@ def write(c, outcome, first, last):
     led = c.ledger.status()
     L.append("- 花费：这一期 Gemini $%.3f；本月已记 $%.2f / 上限 $%.2f（%.0f%%）%s" % (
         c.ledger.issue_total("Gemini"), led["Gemini已记美元"], led["上限美元"], 100 * led["比例"],
-        over90_note(c, st) if led["到90%"] else ""))
+        over90_note(c, st) if led["不够一期"] else ""))
     v = st["voice"].get("附加") or {}
     d = v.get("决定") or {}
     if d.get("用备用"):

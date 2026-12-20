@@ -305,9 +305,9 @@ class Doctor:
         if not lg.month_file.exists():
             self.add(OK, "本月 Gemini 花费", "账本还没有（fd 第一次配音时自动建在 %s）；上限 $%.2f" % (rel(lg.month_file), st["上限美元"]))
         else:
-            mark = WARN if st["到90%"] else OK
+            mark = WARN if st["不够一期"] else OK
             self.add(mark, "本月 Gemini 花费", "已记 $%.2f / 上限 $%.2f（%.0f%%）%s" % (
-                st["Gemini已记美元"], st["上限美元"], 100 * st["比例"], "，到 90% 了：配音会走 MiMo 备用" if st["到90%"] else ""))
+                st["Gemini已记美元"], st["上限美元"], 100 * st["比例"], "，剩的不够录一整期：配音会走 MiMo 备用" if st["不够一期"] else ""))
         print("        （只算经 fd 跑的；fd 上线前手动跑的没记进来）")
 
     def run(self):

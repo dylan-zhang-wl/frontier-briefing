@@ -156,7 +156,7 @@ def header(c):
     print("  事件库：%s；账本：%s" % (rel(c.db), rel(c.ledger_dir)))
     st = c.ledger.status()
     print("  本月 Gemini 已记 $%.2f / 上限 $%.2f（%.0f%%）%s" % (st["Gemini已记美元"], st["上限美元"], 100 * st["比例"],
-                                                            "，到 90% 了：配音走 MiMo 备用" if st["到90%"] else ""))
+                                                            "，剩的不够录一整期：配音走 MiMo 备用" if st["不够一期"] else ""))
     mode = []
     if c.offline:
         mode.append("离线：不联网、预算 $0，只用缓存")

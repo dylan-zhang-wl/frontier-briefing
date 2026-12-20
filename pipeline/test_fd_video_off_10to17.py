@@ -72,7 +72,7 @@ class FakeLedger:
         self.added = []
 
     def status(self):
-        return {"上限美元": 8.0, "Gemini已记美元": 1.0, "到90%": False, "比例": 0.125}
+        return {"上限美元": 8.0, "Gemini已记美元": 1.0, "剩下美元": 7.0, "录一期要留美元": 0.55, "不够一期": False, "比例": 0.125}
 
     def issue_total(self, sv):
         return 0.0
@@ -428,7 +428,7 @@ class Report(unittest.TestCase):
             c.state = FakeState(rec)
             c.p = lambda x: issue / x
             c.again.return_value = "./fd run"
-            c.ledger.status.return_value = {"Gemini已记美元": 1.0, "上限美元": 8.0, "比例": 0.1, "到90%": False}
+            c.ledger.status.return_value = {"Gemini已记美元": 1.0, "上限美元": 8.0, "比例": 0.1, "剩下美元": 7.0, "录一期要留美元": 0.55, "不够一期": False}
             c.ledger.issue_total.return_value = 0.0
             c.ledger.month_total.return_value = 0.0
             c.ledger.issue_data.return_value = {}
@@ -444,7 +444,7 @@ class Header(unittest.TestCase):
         c = mock.Mock(day="2026-11-16", issue=Path("/x/2026-11-16"), default_issue=False, edition="weekday",
                       ed={"名字": "工作日版"}, db=Path("/x/db"), ledger_dir=Path("/x/l"), offline=True, lenient=False,
                       skip_images=False, dry_run=False)
-        c.ledger.status.return_value = {"Gemini已记美元": 0.0, "上限美元": 8.0, "比例": 0.0, "到90%": False}
+        c.ledger.status.return_value = {"Gemini已记美元": 0.0, "上限美元": 8.0, "比例": 0.0, "剩下美元": 7.0, "录一期要留美元": 0.55, "不够一期": False}
         buf = io.StringIO()
         with Env("off"), contextlib.redirect_stdout(buf):
             runner.header(c)
