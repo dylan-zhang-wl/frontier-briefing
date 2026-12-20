@@ -985,12 +985,13 @@ class _Taker:
     """配一段文字：一条或几条（缓存、记账、对稿、音高把关）。make_episode 和 make_episode_whole 共用。
     gate：tts_qc.gate_settings() 的阈值；为音高重录时预算不够就不再录（不报错），对稿重录仍按原来的规矩（超预算就停）。"""
 
-    def __init__(self, ledger, fresh, qc, retakes, log, gate=None):
+    def __init__(self, ledger, fresh, qc, retakes, log, gate=None, patching=False):
         self.ledger, self.fresh, self.qc, self.retakes, self.log = ledger, fresh, qc, retakes, log
         self.gate = gate or Q.gate_settings()
         self.engine = None
         self.calls = []
-        self.no_patch = set()             # 试过补句子、没成的底条，不再拿它试
+        self.patching = patching          # 只重录念错的句子（12-20）：只有单人播客（tts.py 命令行）开
+        self.patched = set()              # 花钱补过句子的块，每块最多补一轮：补不成就照旧整块重录，不来回花钱
 
     def one(self, cfg, text, est, t, tag, block, measure=None, soft=False):
         got = self._clip(cfg, text, est, t, tag, block, soft)
@@ -1088,7 +1089,7 @@ class _Taker:
         try:
             cand = []
             for x in takes:
-                if x["key"] in self.no_patch or x.get("废条") or not x["qc"].get("需重录") or (x.get("音高") or {}).get("超出") \
+                if block in self.patched or x.get("废条") or not x["qc"].get("需重录") or (x.get("音高") or {}).get("超出") \
                         or timbre_failed(x) or rate_failed(x):
                     continue
                 units = SP.split_units(text)
@@ -1099,12 +1100,12 @@ class _Taker:
             if not cand:
                 return None, "没有能当底条的"
             _, _, base, units = min(cand, key=lambda c: c[:2])
-            self.no_patch.add(base["key"])
             bad = SP.error_units(units, base["qc"], spoken)
             x = SP.read_wav(base["raw"])
             words = Q.transcribe_words(base["raw"], CACHE / "whisper" / base["key"])
             cuts = Q.chapter_cuts([spoken(u) for u in units], words, x)
             groups, spans = SP.plan_groups(units, bad, cuts, len(x))
+            self.patched.add(block)
         except (SP.CannotPatch, AssertionError) as e:
             return None, str(e) or "切句对不上"
         rows, clips = [], []
@@ -1159,7 +1160,7 @@ class _Taker:
         废条（11-14 加，tts_qc.overlong：时长超过估计 2 倍、多 30 秒以上）不转写、不量，当"需重录"：先占对稿的重录次数；
         把关时挑出来的还是废条（各条都是废条），再占"最多再录"重录（记"为废条再录"）。都用完了还是废条，才补量一次、照旧标需人工复听。"""
         takes = [self.one(cfg, text, est, 0, tag, block, measure)]
-        patching = self.qc and cfg.engine in GEMINI_ENGINES and SP.switch()[0]
+        patching = self.patching and self.qc and cfg.engine in GEMINI_ENGINES and SP.switch()[0]
         while takes[-1]["qc"].get("需重录"):
             if patching:                  # 12-20：先试只重录念错的句子；成了就不用整块重录
                 tk, why = self.patch(cfg, text, est, takes, tag, block, measure)
@@ -1542,7 +1543,7 @@ def _read_script(script):
 def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=True,
                  retakes=RETAKES, bitrate=BITRATE_KBPS, keep_work=False, log=print,
                  style_map=None, chapter_wavs=None, pitch_ref=None, gate=None, timbre=True,
-                 palette=False, level=False, tempo=False, duration=None, backup_tempo=False):
+                 palette=False, level=False, tempo=False, duration=None, backup_tempo=False, patching=False):
     """script 可以是文件路径或稿子全文。返回结果摘要（也写进 out_dir 的几个 json）。
     keep_work=True 时保留中间 WAV（每块统一响度后的、整集无损版），默认做完就删。
     style_map={"章名": "风格说明"}：这些章换用各自的风格，其余章用 cfg.style。
@@ -1551,6 +1552,8 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
     pitch_ref（2026-11-01 加）：音高把关。None（默认）不把关；"auto" 按声音档案 voice_profile.json 找这个声音的参考音高
     （找不到就不把关）；也可以直接给 Hz。每块配完量音高中位数，和参考差超过 gate["允许偏差半音"]（默认 1.5）就重录，
     最多再录 gate["最多再录"]（默认 2）次，挑最接近的；语速和参考差超过一成在 qc.json 里标出来。gate 默认读档案的"音高把关"。
+    patching（2026-12-20 加，默认 False）：对稿有错时先只重录念错的句子（sentence_patch.py，另看开关"只重录念错的句子"）；
+    只有命令行（单人播客）传 True，视频旁白每章才两三句、接缝占比大，不用。
     timbre（2026-11-01 加，默认开）：音色把关（voice_print），每条判段、每章判章、收尾判整期，见文件开头；
     判"重录"时和音高把关共用"最多再录"和预算。档案里没有这个声音就不把关。
     第十轮（2026-11-01 晚）加的四样，Python 里默认都关（命令行默认开），关掉时和原来逐字节相同：
@@ -1597,7 +1600,7 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
     run.mkdir(parents=True, exist_ok=True)
     (CACHE / "chunks").mkdir(parents=True, exist_ok=True)
     gate = gate or Q.gate_settings()
-    taker = _Taker(ledger, fresh, qc, retakes, log, gate)
+    taker = _Taker(ledger, fresh, qc, retakes, log, gate, patching)
     if qc:
         _asr2_note(log)
     qc_rows, finals = [], []
@@ -1997,7 +2000,7 @@ def main(argv=None):
                                qc=not a.no_qc, retakes=a.retakes, bitrate=a.bitrate, style_map=style_map,
                                chapter_wavs=a.chapter_wavs, pitch_ref=pitch_ref, timbre=not a.no_timbre_gate,
                                palette=not a.no_palette, level=not a.no_sentence_level, tempo=not a.no_tempo_adjust,
-                               duration=duration, backup_tempo=not a.no_backup_tempo)
+                               duration=duration, backup_tempo=not a.no_backup_tempo, patching=True)
             if not ((res.get("时长把关") or {}).get("配完按实际") or {}).get("通过", True):
                 print("✗ 时长把关：" + res["时长把关"]["配完按实际"]["说明"] + "（音频已配好，先别混音发布）", file=sys.stderr)
                 return 1

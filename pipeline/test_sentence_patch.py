@@ -99,10 +99,10 @@ class Base(unittest.TestCase):
             out += [{"w": c, "s": s + (e - s) * k / len(tk), "e": s + (e - s) * (k + 1) / len(tk)} for k, c in enumerate(tk)]
         return out
 
-    def run_series(self, script=None, engine="gemini", budget=1.0, env=None):
+    def run_series(self, script=None, engine="gemini", budget=1.0, env=None, patching=True):
         self.e, self.log = Engine(script), []
         cfg = tts.VoiceConfig("gemini", voice="v", style="s") if engine == "gemini" else tts.VoiceConfig("mimo")
-        tk = tts._Taker(tts.Ledger(budget), False, True, 1, self.log.append, GATE)
+        tk = tts._Taker(tts.Ledger(budget), False, True, 1, self.log.append, GATE, patching=patching)
         tk.engine = self.e
         ref = {"音高Hz": 165.0}
         with mock.patch.dict(os.environ, env or {}):
@@ -140,6 +140,19 @@ class Series(Base):
             (Path(t) / "s.json").write_text("{}", encoding="utf-8")
             with mock.patch.object(Q, "SWITCH_FILE", Path(t) / "s.json"):
                 self.assertFalse(SP.switch()[0])
+
+    def test_only_podcast_asks_for_it(self):
+        """视频旁白、整段合成不传 patching：开关开着也照旧整块重录。命令行（单人播客）才传。"""
+        self.run_series(bad_first, patching=False)
+        self.assertEqual(self.e.texts, [TEXT, TEXT])
+        src = (PIPE / "tts.py").read_text(encoding="utf-8")
+        self.assertEqual(src.count("patching=True)"), 1)
+        self.assertNotIn("patching", (PIPE.parent / "site/tools/video3_build.py").read_text(encoding="utf-8"))
+
+    def test_one_round_per_block(self):
+        """怎么录都念错的那一句：补一轮（3 次）就算了，后面照旧整块重录，不每录一条又补一轮。"""
+        self.run_series(lambda n, t: {"say": t.replace(*WRONG)})
+        self.assertEqual(sum(len(t) < 30 for t in self.e.texts), SP.TRIES)
 
     def test_mimo_untouched(self):
         self.run_series(bad_first, engine="mimo")
