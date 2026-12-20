@@ -1074,7 +1074,16 @@ class _Taker:
         没有一条音色过线就取音色最像的。没有音高、音色把关时和原来一样。"""
         return pick_take(takes, self.qc)
 
-    def patch(self, cfg, text, est, takes, tag, block, measure=None):
+    def patch(self, *a):
+        """_patch 外面包一层：补句子时不管哪里出错（接口、转写、切句），都只当没补成，照旧整块重录，不连累整期。"""
+        try:
+            return self._patch(*a)
+        except E.ForbiddenProject:
+            raise
+        except Exception as e:      # noqa: BLE001
+            return None, f"补的时候出错（{type(e).__name__}：{str(e)[:120]}）"
+
+    def _patch(self, cfg, text, est, takes, tag, block, measure=None):
         """只重录念错的那几句、接回底条（sentence_patch.py 文件头）。返回 (新的一条或 None, 一句话)。预算不够、接不好都不报错。"""
         try:
             cand = []

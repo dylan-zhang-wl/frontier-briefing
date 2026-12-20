@@ -182,6 +182,18 @@ class Series(Base):
         _, best, _ = self.run_series(lambda n, t: dict(bad_first(n, t), gap=0.05 if n == 0 else 0.4))
         self.assertTrue(all(len(t) == len(TEXT) for t in self.e.texts) or best.get("句子补录", {}).get("换了", [{}])[0].get("句") != [2, 2])
 
+    def test_any_error_falls_back(self):
+        def boom(n, t):
+            if n == 1 and len(t) < 30:          # 补录那一小句时接口出错
+                raise RuntimeError("接口 503")
+            return bad_first(n, t)
+        _, best, _ = self.run_series(boom)
+        self.assertNotIn("句子补录", best)
+        self.assertFalse(best["qc"]["需重录"])
+        with mock.patch.object(SP, "splice", side_effect=ValueError("x")):
+            _, best, _ = self.run_series(bad_first)
+        self.assertNotIn("句子补录", best)
+
     def test_no_money_no_crash(self):
         takes, best, _ = self.run_series(bad_first, budget=0.0045)
         self.assertEqual(self.e.texts[0], TEXT)
