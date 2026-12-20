@@ -256,6 +256,18 @@ class Parts(unittest.TestCase):
         self.assertIn("快慢", why(tone(3.8)))
         self.assertIn("响度", why(tone(3, amp=0.08)))
 
+    def test_seam(self):
+        """整句平均都在线内，只有句尾压下去：要认得出来、不接。底条原来同一处落差就大的，不算变差。"""
+        near = (tone(3), tone(3))
+        low_end = np.concatenate([tone(4), tone(1.6, 110)])
+        good, rec = SP.fit(tone(5.6), low_end, *near)
+        self.assertFalse(good)
+        self.assertEqual([r.get("变差") for r in rec["接缝"]], [None, ["音高半音"]])
+        self.assertTrue(SP.fit(low_end, low_end.copy(), *near)[0])
+        quiet_end = np.concatenate([tone(5.6), tone(1.5, amp=0.06)])
+        self.assertEqual(SP.fit(tone(7.1), quiet_end, *near)[1]["接缝"][1]["变差"], ["响度dB"])
+        self.assertEqual(len(SP.fit(tone(3), tone(3), None, tone(3))[1]["接缝"]), 1)                # 开头那一句只有后面有接缝
+
     def test_timbre_blocks_the_clip(self):
         class C(Base):
             def runTest(self):

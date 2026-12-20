@@ -11,13 +11,16 @@
      要换的一段不到 MIN_GROUP_S 秒，也把相邻较短的一句带上（单独念两三秒的短句，响度、快慢常和整段不一样）。
   4. 补录：同一个声音、同一句语气，只念那一句（或那一组）。先单独对稿；还错、或接上去不合适就再录，最多 TRIES 次。
   5. 接得上才接（FIT）：快慢、响度和底条里同一段比要在线内，响度差再用固定增益补平；音高要么和底条同一段差不多，要么和前后
-     两句的落差不超过这个声音平时相邻两句的落差；量不出音高的不接；音色判"重录"的不接。换掉的只有说话的那一段，
+     两句的落差不超过这个声音平时相邻两句的落差；量不出音高的不接；音色判"重录"的不接。另外专看接缝两侧各 SEAM_S 秒：
+     响度、音高的落差不能比底条原来同一处明显大（单独念的一句，句尾容易像收尾一样压下去，整句平均看不出来）。换掉的只有说话的那一段，
      句子前后的停顿用底条原来的；两头各 8 毫秒淡入淡出。
   6. 接好以后整块重新对稿、量音高音色（和别的条同一套）：多出底条没有的错就整条不要，退回整块重录。
 qc.json 那一条写"句子补录"：底条第几条、换了哪几句、各录几次、音高差、时长比、增益、切口静音多长。
 门槛怎么定的（2026-12-20 云端拿 12-17 的三块真录音量，花了 $0.10）：8 秒以上的句子单独补 4 句都接得上，2–3 秒的短句 5 句只成 1 句，
 所以要换的一段至少 7 秒；同一块整块录两次，同一句音高本来就差 0.3–4.4 个半音、时长 0.81–1.30 倍、响度 1.6 分贝以内；
-一条里相邻两句的音高落差，中间值 2.1 个半音，三成半超过 3 个。"""
+一条里相邻两句的音高落差，中间值 2.1 个半音，三成半超过 3 个。
+第二轮（花了 $0.03）：指定换 4 句都接上了，7 处接缝里 6 处和原来同一处持平或更好，1 处句尾压低（响度差 4.8 分贝、音高差 10 个半音，
+原来 0.9、1.4），所以加了接缝那道关。原录音自己的 23 处句界：响度差中间值 1.7、四分之三在 4.1 以内；音高差 2.8、4.6 以内。"""
 import re
 import wave
 
@@ -35,6 +38,8 @@ MAX_SHARE = 0.5           # 各组加起来超过这一块的一半，就不如�
 FADE_S = 0.008
 QUIET_DB = -45.0          # 和 tts_qc.chapter_cuts 同一条静音线（相对满刻度）
 FIT = {"音高半音": 1.5, "和邻句音高半音": 3.0, "时长比": (0.85, 1.18), "增益dB": 3.0}
+SEAM_S = 1.5              # 接缝两侧各看多长
+SEAM = {"响度dB": (3.0, 1.0), "音高半音": (4.0, 1.5)}      # 不超过前一个数，或不超过原来同一处加后一个数
 
 
 class CannotPatch(Exception):
@@ -194,6 +199,29 @@ def _hz(x, least):
     return p.get("音高中位数Hz") if (p.get("有声秒数") or 0) >= least else None
 
 
+def seam(left, right):
+    """接缝两侧的落差：左边最后、右边开头各 SEAM_S 秒说话 → (响度差 dB, 音高差 半音或 None)。"""
+    n = int(SEAM_S * SR)
+    p, q = left[-n:], right[:n]
+    a, b, f, g = speech_db(p), speech_db(q), _hz(p, 0.4), _hz(q, 0.4)
+    return (round(abs(a - b), 2) if a is not None and b is not None else None,
+            round(abs(Q.semitones(f, g)), 2) if f and g else None)
+
+
+def seams_ok(old, new, before, after):
+    """补上以后每个接缝和底条原来同一处比 → (行不行, 记录)。new 已经补平响度。"""
+    good, rows = True, []
+    for name, was, now in (("前", before is not None and (before, old), before is not None and (before, new)),
+                           ("后", after is not None and (old, after), after is not None and (new, after))):
+        if not was:
+            continue
+        w, v = seam(*was), seam(*now)
+        bad = [k for k, x, y in zip(SEAM, w, v) if y is not None and y > max(SEAM[k][0], (x or 0) + SEAM[k][1])]
+        good &= not bad
+        rows.append({"在": name, "原来": w, "现在": v, **({"变差": bad} if bad else {})})
+    return good, rows
+
+
 def fit(old, new, before=None, after=None):
     """补录的一段（只留说话部分）接不接得上 → (合不合适, 记录)。old：底条里同一段；before、after：底条里前一句、后一句（没有就不比）。"""
     ho, hn = _hz(old, Q.PITCH_MIN_VOICED_S), _hz(new, Q.PITCH_MIN_VOICED_S)
@@ -212,7 +240,10 @@ def fit(old, new, before=None, after=None):
         why.append(f"快慢差太多（时长是原来的 {ratio:.2f} 倍）")
     if gain is None or abs(gain) > FIT["增益dB"]:
         why.append("响度差太多")
-    return not why, {"音高差半音": st, "和前后句音高差": jump, "时长比": ratio, "增益dB": gain, **({"不合适": "、".join(why)} if why else {})}
+    good, rows = seams_ok(old, new * 10 ** ((gain or 0) / 20), before, after)
+    if not good:
+        why.append("接缝比原来明显：" + "、".join(f"{r['在']}面{'和'.join(r['变差'])}" for r in rows if r.get("变差")))
+    return not why, {"音高差半音": st, "和前后句音高差": jump, "时长比": ratio, "增益dB": gain, "接缝": rows, **({"不合适": "、".join(why)} if why else {})}
 
 
 def misfit(rec):
