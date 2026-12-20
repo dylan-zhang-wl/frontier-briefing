@@ -15,6 +15,8 @@
     $PY site/tools/video3_preview.py <期目录>                      # 期目录的最后一级是日期
     node site/tools/video3_record.mjs <期目录> --sheet              # 关键帧总览.jpg
 不调用任何模型接口，不花钱；不改 05_配音/（占位音轨放在 05_配音/视频旁白_v3_无声样片/）。
+--draft（2026-12-20 加）：fd 第 14 步在"视频旁白等导演再录"开着时用——给导演参考的第一版。只做 video3_build.py 那套检查，
+不查周末差异（第 7 步查过，平日的稿子也不该按周末规则查）。成片资料里记着"无声样片"，fd 和放行判定见到就不发。
 """
 import argparse
 import json
@@ -86,12 +88,13 @@ def fake_align(sb, shown, marks, dur):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("issue", help="一期的目录（最后一级是日期）")
+    ap.add_argument("--draft", action="store_true", help="给导演参考的第一版（fd 用）：不查周末差异")
     a = ap.parse_args(argv)
     issue = Path(a.issue).expanduser().resolve()
     import tts  # noqa: E402
     sb, cards, facts = VB.prepare(issue, gen=False)
     VB.lint_narration(issue)
-    bad, (lo, hi) = weekend_lint(issue, sb)
+    bad, (lo, hi) = ([], (0, 99)) if a.draft else weekend_lint(issue, sb)
     if bad:
         raise SystemExit("旁白不合周末规则：\n  " + "\n  ".join(bad))
     n_story = sum(1 for c in sb["chapters"] if c["kind"] == "story")

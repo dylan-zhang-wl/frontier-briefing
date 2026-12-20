@@ -1225,7 +1225,7 @@ def main(argv=None):
     ap.add_argument("--tempo-adjust", action="store_true",
                     help="做语速微调（默认不做：视频旁白比播客参考语速慢 6–12%%，照播客参考调会整条加快，见 voice() 里的注释）")
     ap.add_argument("--allow-reserved-gcp", action="store_true", help=argparse.SUPPRESS)
-    ap.add_argument("--stage", choices=["voice", "align", "all"], default="all", help=argparse.SUPPRESS)
+    ap.add_argument("--stage", choices=["check", "voice", "align", "all"], default="all", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     if not (a.issue or a.day):
         ap.error("给一期的目录，或 --day 日期")
@@ -1236,6 +1236,9 @@ def main(argv=None):
     lint_narration(issue)
     rules = load_rules()
     check_length(sb, rules)                  # 配音前按字数估：超过 3 分钟就停
+    if a.stage == "check":                   # 12-20：旁白等导演再录时，第 11 步只做配音前这套检查
+        say("配音前检查过了（这次不配音）")
+        return 0
     vj = issue / VOICE_DIR / "voice.json"
     vinfo = json.loads(vj.read_text(encoding="utf-8")) if vj.exists() else {}
     old = vinfo.get("spoken_sha")

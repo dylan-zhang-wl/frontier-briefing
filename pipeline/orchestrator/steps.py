@@ -19,7 +19,7 @@ from .common import (DONE, FAILED, SKIPPED, WAITING, PIPE, TOOLS, PROMPTS, PROFI
                      read_json, write_json, rel, fp_file, fp_dir, key_lines, tail, running_scripts, today_utc, hours_ago,
                      gemini_price_out, episode_title, iso, motion_switch, director_switch, narration_switch,
                      zh_wrap_switch, excerpt_photo_switch, video_switch, bare_fix_switch, card_sync_switch,
-                     image_take_switch, layout_guard_switch, layout_check_switch)
+                     image_take_switch, layout_guard_switch, layout_check_switch, narration_wait_switch, silent_media, NARR_WAIT)
 from .ledger import usage_new_spend, chunk_spend_since, mimo_tokens_since
 
 IMG_EXT = (".png", ".jpg", ".jpeg", ".webp")
@@ -961,7 +961,31 @@ class Voice(Step):
         s = c.ed["人声"]
         pod = ["%s/episode.mp3" % s, "%s/chapters.json" % s, "%s/qc.json" % s]
         # 视频开关关着（2026-11-17 加）：不配视频旁白，产出里没有它（不然下次"接着跑"会以为产出不见了，把播客也重配一遍）
-        return pod + ["%s/voice.json" % VIDEO_VOICE] if video_switch()[0] else pod
+        # 旁白等导演再录（2026-12-20 加）：第一遍没录，产出里也没有它（导演没写成、第 14 步补录了就有）
+        return pod + ["%s/voice.json" % VIDEO_VOICE] if video_switch()[0] and not self.waited(c) else pod
+
+    @staticmethod
+    def waited(c):
+        """这一期第 11 步是不是没录视频旁白、等导演写好再录。"""
+        return bool(((c.state.step("voice") or {}).get("附加") or {}).get("旁白等导演"))
+
+    def wait_for_director(self, c, d):
+        """要不要等导演写好再录：(等不等, 一句话)。已经录过的照旧用；备用声音那天、离线、导演不写旁白时照旧先录。"""
+        on, why = narration_wait_switch()
+        if not on:
+            return False, why
+        if d["用备用"]:
+            return False, "这一期用备用声音，照旧先录一遍"
+        if (c.p(VIDEO_VOICE) / "voice.json").exists():
+            return False, "已经录过，沿用"
+        v = c.steps["video"]
+        for ok, w in (v.director_on(), v.narration_on(c)):
+            if not ok:
+                return False, "旁白不归导演写（%s）" % w
+        return True, why
+
+    def lint_cmd(self, c):
+        return c.py(TOOLS / "video3_build.py", c.issue, "--stage", "check", "--no-gen")
 
     def inputs(self, c):
         if not video_switch()[0]:          # 关着：分镜不算上游（不配视频旁白），多一项"=视频=关"
@@ -1043,7 +1067,9 @@ class Voice(Step):
             lines.append("声音：主声音（Gemini）；这一期播客最多 $%.3f，视频：关，不配视频旁白（本月已记 $%.2f / 上限 $%.2f）"
                          % (d["播客预算"], d["本月已记"], d["上限"]))
         lines.append("播客：" + c.show(self.pod_cmd(c, d["用备用"], d["播客预算"], False)))
-        lines.append("视频旁白：" + (c.show(self.vid_cmd(c, d["用备用"], d["视频预算"])) if von else VOICE_VIDEO_OFF))
+        wait = von and self.wait_for_director(c, d)[0]
+        lines.append("视频旁白：" + (VOICE_VIDEO_OFF if not von else "%s，只做配音前检查：%s" % (NARR_WAIT, c.show(self.lint_cmd(c))) if wait
+                                  else c.show(self.vid_cmd(c, d["用备用"], d["视频预算"]))))
         if not d["用备用"] and not c.offline:
             est = self.estimate(c)
             if von:
@@ -1120,8 +1146,17 @@ class Voice(Step):
             extra["播客"] = engine if pod_ok else "没配成"
             # ---- 视频旁白
             vid_ok, vengine = False, ""
+            # 旁白等导演再录（2026-12-20 加）：这里只做配音前那套检查，不花钱；没过就和以前一样"没配成"
+            wait, wwhy = self.wait_for_director(c, d) if von else (False, "")
+            if wait:
+                rc, out = c.run(self, self.lint_cmd(c), "视频旁白·配音前检查")
+                if rc == 0:
+                    vid_ok, vengine = True, NARR_WAIT
+                    extra["旁白等导演"] = True
+                else:
+                    warns.append("视频分镜或旁白没过配音前检查（不是声音的问题，换备用也没用）：" + "；".join(key_lines("\n".join(tail(out, 8)), 2))[:160])
             # 视频开关关着：一次都不试（循环不进），下面记"不配（视频：关）"
-            for attempt, backup in (((1, d["用备用"]), (2, True)) if von else ()):
+            for attempt, backup in (((1, d["用备用"]), (2, True)) if von and not wait else ()):
                 if attempt == 2 and d["用备用"]:
                     break
                 t0 = time.time()
@@ -1430,6 +1465,47 @@ class Video(Step):
     def record_cmd(self, c):
         return ["node", TOOLS / "video3_record.mjs", c.issue]
 
+    # ---- 旁白等导演再录（2026-12-20 加，common.py 的 NARR_WAIT_KEY 那一段）
+    def waiting(self, c):
+        """第 11 步没录视频旁白、现在也还没有：先出无声样片。"""
+        return c.steps["voice"].waited(c) and not (c.p(VIDEO_VOICE) / "voice.json").exists()
+
+    def draft_cmd(self, c):
+        return c.py(TOOLS / "video3_preview.py", c.issue, "--draft")
+
+    def is_silent(self, c):
+        return silent_media(read_json(c.p("11_视频v3/video3_media.json"), {}) or {})
+
+    def voice_and_build(self, c):
+        """导演写的旁白没用上：当场录第 6 步的旁白（先主声音，不成再换备用，和第 11 步同一套），再按老路组装。
+        返回 (成没成, 一句话, 提醒, 附加, 组装的输出)。无声样片先挪进导演文件夹留底：录不成时这一期就不放视频，绝不放无声的。"""
+        vs, old = c.steps["voice"], c.p("11_视频v3")
+        if old.exists():
+            keep = c.p(DIRECTOR_DIR + "/无声样片_11_视频v3")
+            if keep.exists():
+                keep = c.p(DIRECTOR_DIR + "/无声样片_11_视频v3_%s" % time.strftime("%H%M%S"))
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old), str(keep))
+        warns, real = [], ""
+        usd = self.narration_budget(c)[0]
+        for backup in (False, True):
+            t0 = time.time()
+            rc, out = c.run(self, vs.vid_cmd(c, backup, 0.0 if backup else usd), "补录视频旁白·%s" % ("MiMo 备用" if backup else "主声音"),
+                            timeout=vs.timeout)
+            vs.spend(c, "视频旁白（第 14 步补录）", c.p(VIDEO_VOICE) / "usage.json", t0)
+            if rc == 0:
+                real = "mimo" if backup else "gemini"
+                break
+            warns.append("第 14 步补录视频旁白，%s没配成（%s）：%s" % ("备用" if backup else "主声音", vs.classify(out), _err(out)))
+        if not real:
+            return False, "视频旁白补录没成，这一期网页不放视频", warns, {}, ""
+        extra = {"视频引擎": {"引擎": real, "为什么": "导演写的旁白没用上，第 14 步补录第 6 步的旁白"}}
+        rc, out = c.run(self, c.py(TOOLS / "video3_build.py", c.issue, "--no-gen", "--budget-usd", "0",
+                                   *(["--engine", "mimo"] if real == "mimo" else [])), "补录后组装视频")
+        if rc != 0:
+            return False, "视频没组装成，这一期网页不放视频：" + "；".join(key_lines(out, 3)), warns, extra, out
+        return True, "导演写的旁白没用上，补录了第 6 步的旁白（%s）" % ("MiMo 备用" if real == "mimo" else "主声音"), warns, extra, out
+
     OVERLAP_JSON = "logs/视频_叠压检查.json"
     OVERLAP_TIMEOUT = 300
 
@@ -1516,7 +1592,8 @@ class Video(Step):
         if not video_switch()[0]:            # 视频开关关着（2026-11-17 加）
             return [VIDEO_OFF_SKIP + "：跳过（不截图、不组装、不导演、不录预览）"]
         don, dwhy = self.director_on()
-        return [self.shots_plan(c), "组装（老路，第 6 步的分镜）：" + c.show(self.command(c)) + "（本机，不花钱）",
+        return [self.shots_plan(c), "组装（老路，第 6 步的分镜）：" + c.show(self.command(c)) + "（本机，不花钱）" if not self.waiting(c) else
+                "无声样片（旁白等导演写好再录，时间按字数估）：" + c.show(self.draft_cmd(c)) + "（本机，不花钱）",
                 ("视频导演：" + c.show(self.director_cmd(c)) + "（Claude 订阅；两轮导演＋画导演要的图＋组装，最多 %d 分钟，失败或超时用老路那一版）" % (
                     self.director_budget(c) // 60 + 5)) if don else "视频导演：不做（%s）" % dwhy] + (
             ["视频旁白：%s" % ("归导演写（%s）；过了第 7 步那套检查才重配视频旁白（Gemini，最多 $%.3f），不过就整段用第 6 步的旁白" % (
@@ -1620,11 +1697,19 @@ class Video(Step):
         if v.get("视频旁白") == "没配成":
             return R(SKIPPED, "视频旁白没配成，这一期不出视频", go_on=True)
         smsg, swarns, sextra = self.shots(c)            # 11-07：组装前截原文截图；不管成没成都往下
-        rc, out = c.run(self, self.command(c), "组装视频")
+        wait = self.waiting(c)                           # 12-20：旁白等导演再录——先出无声样片，给导演当参考
+        rc, out = c.run(self, self.draft_cmd(c) if wait else self.command(c), "无声样片" if wait else "组装视频")
         if rc != 0:
             return R(FAILED, "视频没组装成，这一期网页不放视频：" + "；".join(key_lines(out, 3)), swarns, sextra, go_on=True)
         dmsg, dwarns, dextra = self.director(c)          # 11-08 晚：老路组装成了再请导演；失败、超时都留着老路那一版
         sextra = dict(sextra, **dextra)
+        if wait and self.is_silent(c):                   # 导演没成，留着的还是无声样片：当场补录、重新组装
+            ok, vmsg, vwarns, vextra, out = self.voice_and_build(c)
+            dwarns, sextra, dmsg = dwarns + vwarns, dict(sextra, **vextra), "；".join(x for x in (dmsg, vmsg) if x)
+            if not ok:
+                return R(FAILED, vmsg, swarns + dwarns, sextra, go_on=True)
+        if self.is_silent(c):                            # 最后一道：不管前面怎么走，无声的不算做成
+            return R(FAILED, "成片还是无声样片，这一期网页不放视频", swarns + dwarns, sextra, go_on=True)
         # 组装程序对每一处退回摘录也会提醒一遍，和上面截图的结果重复，不再列（截图结果在 06_配图/原文截图/本期截图.json）
         # 11-21：开关"画面空档自动补图"开着时，自动补不了的空档、章首没主角（带"自动补不了"那几行）排在前面，免得被前 6 条挤掉；关着时没有这种行
         bare = [x.strip() for x in out.splitlines() if x.strip().startswith("提醒") and "自动补不了" in x][:3]
@@ -1696,6 +1781,8 @@ class Web2(Step):
         rc, out = c.run(self, c.py(TOOLS / "build_v3.py", c.issue, "--config", c.web_cfg), "再组装")
         if rc != 0:
             return R(FAILED, "网页再组装出错：" + "；".join(key_lines(out, 3)))
+        if vdir.exists() and silent_media(read_json(vdir / "video3_media.json", {}) or {}):        # 12-20：无声样片绝不放上网页
+            return R(FAILED, "11_视频v3 是无声样片，不能放上网页：重做第 14 步")
         js = c.p(self.outputs(c)[0]).read_text(encoding="utf-8")
         has_video = '"v":3' in js or '"v": 3' in js
         warns += [x.strip() for x in out.splitlines() if x.strip().startswith("注意")][:6]

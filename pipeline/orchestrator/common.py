@@ -324,6 +324,27 @@ def layout_check_switch():
     return _switch_off_default("FD_LAYOUT_CHECK", LAYOUT_CHECK_KEY)
 
 
+# ---------------------------------------------------------------- 视频旁白等导演写好再录（2026-12-20 加，省配音钱）
+# 开着、而且这一期旁白归导演写、用主声音、联网时：第 11 步不再录第 6 步写的视频旁白（只做配音前那套检查），第 14 步先按字数估时间
+#   组装一版无声样片给导演参考；导演写的旁白照旧由第 14 步用主声音录。导演写的没用上时，第 14 步当场用主声音补录第 6 步的旁白。
+#   为什么：11-11 到 12-20 用主声音出的 29 期，导演 29 次都重写了旁白，第 11 步录的那一遍一次都没用上，约占每期配音钱的一成。
+#   无声样片绝不放出去：第 14 步最后、第 15 步、放行判定（gate.py 第 3 条）各查一遍 silent_media。默认关。
+NARR_WAIT_KEY = "视频旁白等导演再录"
+NARR_WAIT = "等导演写好再录（第一遍不录，省钱）"
+SILENT_NOTE = "无声样片"           # site/tools/video3_preview.py 写在 video3_media.json 的 sync.note 开头
+
+
+def narration_wait_switch():
+    """返回 (开着没有, 从哪来的一句话)。默认关。"""
+    return _switch_off_default("FD_NARRATION_WAIT", NARR_WAIT_KEY)
+
+
+def silent_media(media):
+    """这份 video3_media.json 是不是无声样片（时间按字数估、没有人声）。"""
+    s = (media or {}).get("sync") if isinstance(media, dict) else None
+    return isinstance(s, dict) and str(s.get("note") or "").startswith(SILENT_NOTE)
+
+
 # ---------------------------------------------------------------- 视频开关（2026-11-17 加，feat/mimo-fallback 分支；第 10–17 步 feat/mimo-release 分支）
 # 开（默认）：和加开关以前一样，第 6 步要三份稿子（播客、网页、视频分镜），第 7、9 步查分镜，第 10–17 步照旧。
 # 关：这一期不出视频——第 6 步只要播客和网页两份；第 7 步（和第 9 步改后复查）不跑分镜检查（helpers.py storyboard），

@@ -384,6 +384,10 @@ class Gate:
                 return self.add(3, False, "视频：关，网页却带着视频（可能是旧的视频没挪开）" + ("；" + "；".join(bad) if bad else ""), ev)
         elif w2.get("带视频") is not True:
             bad.append("网页没带视频")
+        else:                                           # 12-20：给导演参考的无声样片，万一漏到成片里，挡住
+            vm = read_json(self.issue / "11_视频v3" / "video3_media.json") or {}
+            if str((vm.get("sync") or {}).get("note") or "").startswith("无声样片"):
+                bad.append("视频是无声样片（没有旁白）")
         if bad:
             return self.add(3, False, "这一期是数据版：" + "；".join(bad), ev)
         if voff:
@@ -396,7 +400,8 @@ class Gate:
         ev = ["logs/fd_state.json 步骤.voice.附加.决定／播客／视频旁白", VIDEO_VOICE + " engine", human + "/usage.json 引擎"]
         v = self.ex("voice")
         d = v.get("决定") or {}
-        vj = read_json(self.issue / VIDEO_VOICE) or {}
+        # 12-20：第 11 步没录第一遍（视频旁白等导演再录）时，看导演重配的那一份
+        vj = read_json(self.issue / VIDEO_VOICE) or read_json(self.issue / "11_视频v3_导演/终版_配音/voice.json") or {}
         uj = read_json(self.issue / human / "usage.json") or {}
         pod_mimo = str(v.get("播客", "")).startswith("MiMo") or "mimo" in str(uj.get("引擎", "")).lower()
         vid_mimo = str(v.get("视频旁白", "")).startswith("MiMo") or str(vj.get("engine", "")).lower() == "mimo"

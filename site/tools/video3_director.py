@@ -178,9 +178,15 @@ def prompt_subjects(d):
     return out
 
 
+def is_silent(media):
+    """老路那一版是不是无声样片（2026-12-20 加："视频旁白等导演再录"开着时，第 11 步没录第一遍）。和 orchestrator/common.py 的 silent_media 同一套。"""
+    return str(((media or {}).get("sync") or {}).get("note") or "").startswith("无声样片")
+
+
 def narration_md(media, sb):
     titles = {c["id"]: c.get("title") for c in sb["chapters"]}
-    L = ["# 旁白与配好音的时间（%s，已配音，一个字都不能改）" % media.get("date", ""), "",
+    L = ["# 旁白与估计的时间（%s，还没有配音，时间按字数估，误差一两秒）" % media.get("date", "") if is_silent(media) else
+         "# 旁白与配好音的时间（%s，已配音，一个字都不能改）" % media.get("date", ""), "",
          "时间单位：秒，从视频开头算。整片 %.1f 秒。每章：章的起止（start/end，含章间音乐空隙）、人声起止（vs/ve）；下面逐句列出这句话说出的起止时间。" % media["duration"],
          "触发词（cues）写这一章旁白里的一小段原文，画面在说到它的那一刻出现；可以按下面的句子时间估每个画面能停多久。", ""]
     for ci, c in enumerate(media["chapters"]):
@@ -921,6 +927,24 @@ def narration_back(issue, D, R, work_root, log, why):
     copy_issue(issue, R, work_root)
 
 
+def voice_old(issue, D, log, budget, engine, deadline):
+    """导演写的旁白没用上，而第 11 步没录过第一遍（无声样片）：在期目录里补录第 6 步的旁白、按老路组装，后面照"退回现行旁白"走。
+    返回新的 video3_media.json。哪一步不成抛 Fallback（fd 会自己再补录一次，补不成就不放视频）。"""
+    try:
+        voice_narration(issue, D, "补录现行旁白", log, budget, engine, deadline)
+    except NarrFallback as e:
+        raise Fallback("导演写的旁白没用上，补录现行旁白也没成：%s" % e)
+    r = subprocess.run([sys.executable, "-u", str(HERE / "video3_build.py"), str(issue), "--no-gen", "--budget-usd", "0"]
+                       + (["--engine", "mimo"] if engine == "mimo" else []), cwd=str(ROOT), capture_output=True, text=True,
+                       timeout=max(60, int(deadline - time.time())))
+    (D / "补录后组装.log").write_text((r.stdout or "") + (r.stderr or ""), encoding="utf-8")
+    media = json.loads((issue / MEDIA).read_text(encoding="utf-8"))
+    if r.returncode != 0 or is_silent(media):
+        raise Fallback("补录现行旁白以后没组装成（退出码 %s，见 补录后组装.log）" % r.returncode)
+    log.setdefault("提醒", []).append("第一遍旁白没录过，导演写的没用上，当场补录了现行旁白")
+    return media
+
+
 def keep_final_voice(R, D):
     """旁白归导演、用了导演版：终版旁白和配音记录（qc、usage、voice、章节时间）留进导演文件夹，给审片和以后查。"""
     shutil.copy2(R / NARRATION, D / "终版_视频旁白.md")
@@ -993,6 +1017,9 @@ def direct(issue, no_new=False, budget=BUDGET, work_root=None, resume=False, nar
                 save()
             except NarrFallback as e:
                 narr = False
+                if is_silent(media0):          # 12-20：第一遍没录过，先补录现行旁白，后面才有声音可用
+                    media0 = voice_old(issue, D, log, max(0.0, voice_budget - float(log.get("配音花费美元") or 0)), engine, deadline)
+                    (D / "输入/现行旁白与时间.md").write_text(narration_md(media0, orig), encoding="utf-8")
                 narration_back(issue, D, R, work_root, log, str(e))
                 save()
         if not narr:
