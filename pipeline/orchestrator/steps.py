@@ -1486,7 +1486,7 @@ class Video(Step):
                 keep = c.p(DIRECTOR_DIR + "/无声样片_11_视频v3_%s" % time.strftime("%H%M%S"))
             keep.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(old), str(keep))
-        warns, real = [], ""
+        warns, real = ["导演写的旁白没用上，第 14 步当场补录第 6 步的旁白（12-20 以前 29 期一次都没有过，查导演为什么没写成）"], ""
         usd = self.narration_budget(c)[0]
         for backup in (False, True):
             t0 = time.time()

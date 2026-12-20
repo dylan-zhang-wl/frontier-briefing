@@ -160,6 +160,7 @@ class Video(Base):
         self.assertEqual((r.status, self.media), (steps.DONE, REAL))
         self.assertEqual(r.extra["视频引擎"]["引擎"], "gemini")
         self.assertTrue(any("补录" in str(a) for a in c.ledger.added))
+        self.assertTrue(any("当场补录" in w for w in r.warns))                        # 报告里看得见
         self.assertTrue((self.issue / steps.DIRECTOR_DIR / "无声样片_11_视频v3").exists())
 
     def test_only_pictures(self):
