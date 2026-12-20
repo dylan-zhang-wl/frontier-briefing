@@ -175,6 +175,7 @@
 - `画面空档自动补图`、`卡片数值跟着旁白出`（11-21 加，11-21 用户看过并排图，定开）：第 14 步组装时，前者按"画面上有没有图"量空档（白卡、数字递进、摘录、分岔路的线和字牌、传播链都不算图），有人声时超过 4 秒没有图、开口 3 秒内没有主角的，白卡期间垫上这一章上一张露过脸的图、分岔路章把路尽头的图提到画路的时候，补不了的标红、交给导演第二轮、写进第 14 步提醒；后者让对比卡条尾的数跟着各自的条出，大数字、底注等旁白说到再出。关掉就和加开关以前逐像素一样。
 - `对稿数字整数比对`（11-15 加）：配音对稿时原稿里的数按整个数和转写比（"一千零九页"念成"109 页"逐字比只差一个 0，原来拦不住），对不上就重录那一块，最多 2 次；还错写进 qc.json"数字不符（请你耳听）"。
 - `对稿第二个听写模型`（11-15 加）：Whisper 和原稿不带声调的拼音对不上的地方（英文名除外），截几秒交给 SenseVoiceSmall、Paraformer-zh 再听，至少一个也听错才算念错、重录（最多 2 次）；两个都听成原稿就是 Whisper 听错，不重录。11-16 补：挨着英文名的中文差异也拆出来复核；"小艺"写成"小一"这类同音不再误判；专名读音清单、读音表"人名"里用汉字写的名字（黄仁勋）只差声调的也复核，按带声调比。没装这两个模型时不复核。这两个开关没写按"关"，关掉就和加以前一样。规则见 `pipeline/tts_qc.py` 文件头。
+- `备用声音重录看时间`（12-08 加，现在写"关"，等用户定开；没写也按关）：周日对谈用到 MiMo 备用声音时，重录前先看配音这一步还剩多少时间，来不及就只录来得及的、先录偏得最多的，其余用现有最好的一条往下合成，哪几轮没重录、偏多少写进日志和人声 qc.json"整集.提醒""整集.因时间没重录"（11-29 把关排了 38 条重录，撞上 5400 秒时限，整期没播客）。关掉就和加开关以前一样；Gemini 主声音、单人播客不受影响。只管一次：`FD_BACKUP_TIME=on`／`off`。
 - `视频`（11-17 加，默认开）：关掉就是这一期不出视频，管第 6–17 步——第 6 步只要播客和网页两份稿子，第 7 步（和第 9 步改后复查）不跑分镜检查、摘要写"视频：关，分镜不查"；第 10 步不要视频图，第 11 步不配视频旁白，第 14 步跳过，第 15 步把旧视频挪开、网页不带视频，第 14、15 步的说明写"视频：关"，报告、自检不把视频算"少了"。放行判定只在 MiMo 备用那天放过视频那几条：fd 记着第 14 或 15 步视频开关是"关"、期目录根上又有 `备用写稿.json` 而且它的"视频"写"关"，两个记号都在才算；只在这里关掉（没有 `备用写稿.json`）的一期，放行判定照旧当视频没出、不自动放行。MiMo 备用那天流程自动带 `FD_VIDEO=off`；平常正式出刊不要手动关。
 - 只管一次的话，在命令前加环境变量，比文件优先：`FD_MOTION=off ./fd run …`、`FD_DIRECTOR=off ./fd run …`、`FD_DIRECTOR_NARRATION=off ./fd run …`、`FD_VIDEO_ZH_WRAP=off ./fd run …`、`FD_EXCERPT_PHOTO=off ./fd run …`、`FD_QC_NUMBERS=off ./fd run …`、`FD_QC_ASR2=off ./fd run …`、`FD_VIDEO=off ./fd run …`；11-21 加的两个（11-21 用户看过并排图，定开）只管一次关掉就写 `FD_BARE_FIX=off`、`FD_CARD_SYNC=off`。
 - 视频配图卡收起前一张截图卡（11-21 加，11-21 用户看过并排图，定开；同日接进 `fd_开关.json` 的"配图收截图卡"，只管一次在命令前写 `FD_VIDEO_IMAGE_TAKE=on`／`off`）：配图卡说到时截图卡收起、配图立在截图卡的位置（11-16 英伟达章、DeepSeek 章那种）。说明见 `site/tools/README_video3.md`"配图＋动效结合"一节；等你看了并排图再定要不要常开。
@@ -188,6 +189,7 @@ export PYTHONDONTWRITEBYTECODE=1                                # 仓库在 iClo
 PY=~/.venvs/frontier-daily/bin/python
 $PY -m unittest pipeline/test_fd_motion.py                     # pipeline/ 下还有 test_lexicon_check、test_spoken_numbers 等
 $PY -m unittest pipeline/test_tts_qc_numbers.py pipeline/test_tts_qc_asr2.py   # 对稿数字整数比对、第二个听写模型复核（假的听写进程，不载模型）
+$PY -m unittest pipeline/test_dialog_time.py                    # 备用声音重录看时间（假引擎、假时钟；要 ffmpeg，约两分钟）
 $PY site/tools/test_video3_director.py                          # site/tools/ 下 test_*.py 同理
 python3 -m unittest discover -s cloud/release/tests -v          # 放行、邮件、耳听点选结果存回私有仓库
 python3 -m unittest discover -s cloud/deploy/tests -v           # 上线包、往期存档
