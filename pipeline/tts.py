@@ -125,6 +125,7 @@ if str(PIPE) not in sys.path:
 import keys                      # noqa: E402
 import tts_engines as E          # noqa: E402
 import tts_qc as Q               # noqa: E402
+import sentence_patch as SP       # noqa: E402  （只重录念错的句子，开关默认关）
 import voice_print as VP         # noqa: E402  （音色把关；模型用到才加载，装不上就只记"未判"）
 
 # ============================ 可改区 ============================
@@ -989,8 +990,14 @@ class _Taker:
         self.gate = gate or Q.gate_settings()
         self.engine = None
         self.calls = []
+        self.no_patch = set()             # 试过补句子、没成的底条，不再拿它试
 
     def one(self, cfg, text, est, t, tag, block, measure=None, soft=False):
+        got = self._clip(cfg, text, est, t, tag, block, soft)
+        return got and self._judge(*got, text, est, t, measure)
+
+    def _clip(self, cfg, text, est, t, tag, block, soft=False, mark=None):
+        """配一段（或用缓存），记账。返回 (指纹, 音频路径, 用量)；soft 而预算不够时返回 None。"""
         key = _key(cfg, text, t)
         if t == 0:
             subs = voice_text(text)[1]
@@ -1019,7 +1026,11 @@ class _Taker:
             usage = dict(usage, 本次新调用=True)
             self.log(f"    第{t + 1}条：{usage['seconds_audio']:.1f} 秒，用时 {usage['seconds_wall']:.0f} 秒"
                      + (f"，约 ${usage['cost_usd']:.4f}" if cfg.engine in GEMINI_ENGINES else ""))
-        self.calls.append(dict(usage, 块=block, 第几条=t + 1))
+        self.calls.append(dict(usage, 块=block, 第几条=t + 1, **(mark or {})))
+        return key, raw, usage
+
+    def _judge(self, key, raw, usage, text, est, t, measure=None):
+        """对稿、量音高音色，成一条记录。"""
         seconds = usage["seconds_audio"]
         waste = Q.overlong(seconds, est) if self.qc else None
         if waste:            # 11-14：时长超过估计 2 倍、多 30 秒以上的废条，不转写、不量音高音色，直接重录（经验库第 71 件①）
@@ -1063,6 +1074,75 @@ class _Taker:
         没有一条音色过线就取音色最像的。没有音高、音色把关时和原来一样。"""
         return pick_take(takes, self.qc)
 
+    def patch(self, cfg, text, est, takes, tag, block, measure=None):
+        """只重录念错的那几句、接回底条（sentence_patch.py 文件头）。返回 (新的一条或 None, 一句话)。预算不够、接不好都不报错。"""
+        try:
+            cand = []
+            for x in takes:
+                if x["key"] in self.no_patch or x.get("废条") or not x["qc"].get("需重录") or (x.get("音高") or {}).get("超出") \
+                        or timbre_failed(x) or rate_failed(x):
+                    continue
+                units = SP.split_units(text)
+                try:
+                    cand.append((len(SP.error_units(units, x["qc"], spoken)), x["take"], x, units))
+                except SP.CannotPatch as e:
+                    self.log(f"    补句子：第{x['take']}条不行（{e}）")
+            if not cand:
+                return None, "没有能当底条的"
+            _, _, base, units = min(cand, key=lambda c: c[:2])
+            self.no_patch.add(base["key"])
+            bad = SP.error_units(units, base["qc"], spoken)
+            x = SP.read_wav(base["raw"])
+            words = Q.transcribe_words(base["raw"], CACHE / "whisper" / base["key"])
+            cuts = Q.chapter_cuts([spoken(u) for u in units], words, x)
+            groups, spans = SP.plan_groups(units, bad, cuts, len(x))
+        except (SP.CannotPatch, AssertionError) as e:
+            return None, str(e) or "切句对不上"
+        rows, clips = [], []
+        for (a, z), span in zip(groups, spans):
+            piece = "".join(units[a:z + 1]).strip()
+            pest, best, n, why = est_seconds(piece), None, 0, ""
+            for k in range(SP.TRIES):
+                got = self._clip(cfg, piece, pest, k, tag, block, soft=True, mark={"句子补录": f"{a + 1}–{z + 1} 句"})
+                if got is None:
+                    why = "预算不够"
+                    break
+                n += 1
+                y = SP.read_wav(got[1])
+                i, j = SP.speech_edges(y)
+                y = y[i:j]
+                good, rec = SP.fit(SP.region(x, span), y)
+                if good:                       # 接得上的才花时间对稿
+                    q = self._judge(*got, piece, pest, k)["qc"]
+                    if q.get("需重录"):
+                        good, rec["不合适"] = False, "还念错：" + "；".join(q["原因"])[:160]
+                if good and (best is None or SP.misfit(rec) < SP.misfit(best[0])):
+                    best = (rec, y)
+                    break
+                why = rec.get("不合适", why)
+                self.log(f"    补第 {a + 1}–{z + 1} 句，第{k + 1}次：{why}")
+            if best is None:
+                return None, f"第 {a + 1}–{z + 1} 句补了 {n} 次没成（{why}）"
+            rows.append(dict({"句": [a + 1, z + 1], "原稿": piece, "录了几次": n}, **best[0],
+                             切口静音秒=[None if b < 0 or b >= len(cuts) else cuts[b]["静音秒"] for b in (a - 1, z)]))
+            clips.append(best[1] * 10 ** (best[0]["增益dB"] / 20))
+        y, at = SP.splice(x, spans, clips)
+        for r, s in zip(rows, at):
+            r["在第几秒"] = s
+        t = len(takes)
+        key = hashlib.sha1(json.dumps([base["key"], rows], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:20]
+        raw = CACHE / "chunks" / f"{key}.wav"
+        SP.write_wav(raw, y)
+        secs = round(len(y) / SP.SR, 2)
+        tk = self._judge(key, raw, {"seconds_audio": secs, "finish_reason": "句子补录", "本次新调用": True}, text, est, t, measure)
+        tk["句子补录"] = {"底条": base["take"], "换了": rows}
+        why = ("整块复核还有错：" + "；".join(tk["qc"]["原因"])[:120] if tk["qc"].get("需重录") else
+               "接完音高超出" if (tk.get("音高") or {}).get("超出") else "接完音色不像" if timbre_failed(tk) else
+               "接完语速差太多" if rate_failed(tk) else "")
+        if why:
+            return None, why
+        return tk, f"第 {base['take']} 条换了 {len(rows)} 处（{'、'.join('%d–%d 句' % tuple(r['句']) for r in rows)}），录了 {sum(r['录了几次'] for r in rows)} 次"
+
     def series(self, cfg, text, est, tag, block, measure=None):
         """先配 1 条；对稿不过就重录（最多 retakes 次）；给了 measure（量音高和／或音色）就再把关：
         挑出来的那条音高超出允许范围、或音色掉到重录线下，就再录——两道共用 gate["最多再录"] 次和预算——
@@ -1070,7 +1150,14 @@ class _Taker:
         废条（11-14 加，tts_qc.overlong：时长超过估计 2 倍、多 30 秒以上）不转写、不量，当"需重录"：先占对稿的重录次数；
         把关时挑出来的还是废条（各条都是废条），再占"最多再录"重录（记"为废条再录"）。都用完了还是废条，才补量一次、照旧标需人工复听。"""
         takes = [self.one(cfg, text, est, 0, tag, block, measure)]
+        patching = self.qc and cfg.engine in GEMINI_ENGINES and SP.switch()[0]
         while takes[-1]["qc"].get("需重录"):
+            if patching:                  # 12-20：先试只重录念错的句子；成了就不用整块重录
+                tk, why = self.patch(cfg, text, est, takes, tag, block, measure)
+                self.log(f"    补句子：{'成了，' if tk else '没用上，'}{why}")
+                if tk:
+                    takes.append(tk)
+                    break
             q = takes[-1]["qc"]
             only_new = Q.misread_only(q)
             if len(takes) < 1 + self.retakes and not only_new:
@@ -1278,7 +1365,8 @@ def _timbre_finish(chk, chapters, chapter_of, qc_rows, log, chapter_srcs=None):
 def _take_row(x):
     return {"第几条": x["take"], "秒数": x["seconds"], "原始音频": str(x["raw"]), "finish_reason": x["finish"],
             **{k: v for k, v in x["qc"].items()}, **({"音高": x["音高"]} if x.get("音高") else {}),
-            **({"音色": x["音色"]} if x.get("音色") else {}), **({"语速判": x["语速判"]} if x.get("语速判") else {})}
+            **({"音色": x["音色"]} if x.get("音色") else {}), **({"语速判": x["语速判"]} if x.get("语速判") else {}),
+            **({"句子补录": x["句子补录"]} if x.get("句子补录") else {})}
 
 
 def _gate_summary(rows, gate):
