@@ -1468,7 +1468,7 @@ class Video(Step):
     # ---- 旁白等导演再录（2026-12-20 加，common.py 的 NARR_WAIT_KEY 那一段）
     def waiting(self, c):
         """第 11 步没录视频旁白、现在也还没有：先出无声样片。"""
-        return c.steps["voice"].waited(c) and not (c.p(VIDEO_VOICE) / "voice.json").exists()
+        return Voice.waited(c) and not (c.p(VIDEO_VOICE) / "voice.json").exists()
 
     def draft_cmd(self, c):
         return c.py(TOOLS / "video3_preview.py", c.issue, "--draft")
