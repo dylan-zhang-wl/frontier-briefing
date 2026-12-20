@@ -22,7 +22,7 @@
 
 1. **不读、不打印、不写进任何文件任何密钥**：令牌、密码、API 密钥、登录凭证（`auth.json` 之类）、`.env` 里的值。需要核对时只查名字在不在。
 2. **不用 Google Cloud 项目 `gen-lang-client-0665640995`**（另一个不许用的 Google Cloud 项目）：文字模型、配音、生图、音乐都不用。配音只走 frontier-daily 项目。程序里的拦截（`pipeline/tts_engines.py` 的 `FORBIDDEN_PROJECTS`）不许改松。
-3. **不调高配音预算**：每期 $0.6、每月 $8（`pipeline/voice_profile.json`，`fd --budget-usd` 默认值）。做试验不能用光正式流程第二天要用的额度。
+3. **不调高配音预算**：每期 $0.6、每月 $10（12-20 用户从 $8 调到 $10；`pipeline/voice_profile.json`，`fd --budget-usd` 默认值）。做试验不能用光正式流程第二天要用的额度。
 4. **没有用户在对话里同意，不做这些**：
    - 发布网站（包括打开 `SITE_DEPLOY_ENABLED`、运行"手动放行"）；
    - 推送或合并到 `main`；

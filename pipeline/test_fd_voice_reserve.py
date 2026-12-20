@@ -38,16 +38,16 @@ class Reserve(unittest.TestCase):
         return self.voice.decide(self.ctx(*a, **k))
 
     def test_config(self):
-        self.assertEqual((common.monthly_cap(), common.issue_reserve()), (8.0, 0.55))
+        self.assertEqual((common.monthly_cap(), common.issue_reserve()), (10.0, 0.55))        # 上限 12-20 用户从 8 调到 10
 
     def test_enough_keeps_main_voice(self):
-        for m in (0.0, 7.2, 7.36, 7.45):                     # 7.2 以前就换，现在不换；正好剩 0.55 也够
+        for m in (0.0, 9.0, 9.36, 9.45):                     # 过了九成也不换；正好剩 0.55 也够
             d = self.decide(m)
             self.assertFalse(d["用备用"], m)
-            self.assertAlmostEqual(d["播客预算"] + d["视频预算"], min(0.6, 8 - m), places=2)
+            self.assertAlmostEqual(d["播客预算"] + d["视频预算"], min(0.6, 10 - m), places=2)
 
     def test_not_enough_switches_whole_issue(self):
-        for m in (7.46, 7.8, 8.0, 8.3):
+        for m in (9.46, 9.8, 10.0, 10.3):
             d = self.decide(m)
             self.assertTrue(d["用备用"], m)
             self.assertEqual((d["播客预算"], d["视频预算"]), (0.0, 0.0))
@@ -56,14 +56,14 @@ class Reserve(unittest.TestCase):
 
     def test_rerun_same_issue_does_not_switch(self):
         """这一期已经录好、花了 0.45，再回头重做这一步：月里只剩 0.2，不该整期换声音。"""
-        self.assertFalse(self.decide(7.8, issue=0.45)["用备用"])
-        self.assertTrue(self.decide(7.8, issue=0.0)["用备用"])
+        self.assertFalse(self.decide(9.8, issue=0.45)["用备用"])
+        self.assertTrue(self.decide(9.8, issue=0.0)["用备用"])
 
     def test_status_is_about_next_issue(self):
-        st = self.ctx(7.8, issue=0.45).ledger.status()
+        st = self.ctx(9.8, issue=0.45).ledger.status()
         self.assertTrue(st["不够一期"])
         self.assertEqual(st["剩下美元"], 0.2)
-        self.assertFalse(self.ctx(7.36).ledger.status()["不够一期"])
+        self.assertFalse(self.ctx(9.36).ledger.status()["不够一期"])
 
 
 if __name__ == "__main__":

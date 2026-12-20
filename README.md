@@ -83,7 +83,7 @@
 | 云端电脑 | GitHub Actions | GitHub Free，每月约 2,000 分钟 | — |
 | 网站 | Cloudflare Worker（只管 `/frontier` 的小程序） | Cloudflare 免费档 | 不发布，网站继续显示上一期 |
 
-**花钱的上限**：配音每期 $0.6、每月 $8（`pipeline/voice_profile.json`），程序不许调高；本月剩的钱不够录一整期（少于 $0.55，12-20 用户定；原来是花到九成就换）才整期改用备用声音，照常发布、邮件注明。Google Cloud 项目 `gen-lang-client-0665640995`（另一个不许用的 Google Cloud 项目）任何环节都不用，程序每次配音请求前会拦（`pipeline/tts_engines.py`）。
+**花钱的上限**：配音每期 $0.6、每月 $10（12-20 用户从 $8 调高；`pipeline/voice_profile.json`），程序不许调高；本月剩的钱不够录一整期（少于 $0.55，12-20 用户定；原来是花到九成就换）才整期改用备用声音，照常发布、邮件注明。Google Cloud 项目 `gen-lang-client-0665640995`（另一个不许用的 Google Cloud 项目）任何环节都不用，程序每次配音请求前会拦（`pipeline/tts_engines.py`）。
 
 ## 四、云端怎么跑
 
@@ -106,7 +106,7 @@
 | `review` | 开：第 14 步视频导演和第 17 步后的审片都用 Claude 订阅；关：导演退回老路、不审片 |
 | `upload_media` | 另传一份带音频、视频的整期目录（私有仓库发行版里的 `media-<日期>.tar.gz`） |
 | `test_mode` | 开：不发布、邮件只打印、配图和导演新要的图各最多画 1 张、和别的运行不排队；正式运行要关 |
-| `gemini` | `off` 不用 Gemini，用 MiMo 备用声音、预算 0；`trial` 只试配一句验证身份；`default` 正式，每期 $0.6、每月 $8 |
+| `gemini` | `off` 不用 Gemini，用 MiMo 备用声音、预算 0；`trial` 只试配一句验证身份；`default` 正式，每期 $0.6、每月 $10 |
 | `extra` | `none`（试画一张挪到私有仓库的"配图"，mode 选 trial；测试邮件挪到私有仓库的"放行发布"，勾 test_mail）；`mimo_backup_test`（11-17 加，只在 `test_mode` 开着时能选）：两次 `claude -p` 用故意填错的令牌，真走一遍"Claude 不能用 → MiMo 备用写稿、审片"，不看 `FD_MIMO_BACKUP`；接着跑一期出过的（`from_run`）时先把那一期 Claude 的稿子、审读、审片、放行结论挪进期目录的 `_claude原稿/` |
 
 **定时**：每天 4 个触发时刻（UTC）：主力是 Cloudflare 上的保底触发器（`cloud/trigger/`）04:17，它再在 04:43、06:47（晚补）各叫一次；GitHub 自己的定时（04:17、05:11）11-10 实测从没准点触发过（`gh run list --event schedule` 是空的），2026-11 拆仓库时先不写进公开仓库的流程文件（切换前公开仓库就建好了，定时要是来了会和旧仓库同时出刊），切换稳定以后要加回再说。保底触发器按正式的输入叫，一律按正式走：Gemini 主声音、Codex 画图、视频导演和审片都开（导演不新画图）、邮件真发、跨天状态提交回私有仓库的 main，发布看私有仓库的 `SITE_DEPLOY_ENABLED`。

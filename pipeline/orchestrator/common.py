@@ -360,7 +360,7 @@ def monthly_cap():
     try:
         return float(v)
     except (TypeError, ValueError):
-        return 8.0
+        return 10.0
 
 
 def issue_reserve():

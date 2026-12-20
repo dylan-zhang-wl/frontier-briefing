@@ -40,7 +40,7 @@
 #   由 video3_director.run_claude 去掉 MiMo、Gemini、STATE_REPO_TOKEN（它只有读写文件的工具，没有命令行）。
 #   这个仓库里没有 Cloudflare、邮件、Codex 的钥匙。
 #   MiMo 备用（2026-11-17 加，见下一段）那两步只拿 MiMo 的两把钥匙（MIMO_API_KEY、MIMO_BASE_URL），没有 Claude、Gemini、STATE_REPO_TOKEN。
-# Gemini 三档（输入 gemini）：off 测试默认，不用；trial 只试配一句；default 正式，程序默认每期 $0.6、月上限 $8。
+# Gemini 三档（输入 gemini）：off 测试默认，不用；trial 只试配一句；default 正式，程序默认每期 $0.6、月上限 $10。
 # MiMo 备用（2026-11-17 加；用户定：备用那天只出播客和网页，不出视频；Claude 审片跑不了时由 MiMo 审片）：
 #   第 4–9 步、审片那两次 claude -p 退出码不是 0 时，跑 cloud/claude_down.py 认一下是不是"Claude 不能用"（登录失效、额度用完）。
 #   仓库变量 FD_MIMO_BACKUP 写 on 才切：认出来就把那一步交给 MiMo——写稿交给"第 4–9 步备用：MiMo"（cloud/backup_writer.py --no-video），
@@ -105,7 +105,7 @@ on:
         default: true
         type: boolean
       gemini:
-        description: "Gemini 配音：off＝测试，不用（MiMo 备用声音，预算 0）；trial＝只试配一句验证身份（约 0.1 美分），整期照旧 MiMo；default＝正式，程序默认每期 $0.6、月上限 $8（不能调高）"
+        description: "Gemini 配音：off＝测试，不用（MiMo 备用声音，预算 0）；trial＝只试配一句验证身份（约 0.1 美分），整期照旧 MiMo；default＝正式，程序默认每期 $0.6、月上限 $10（不能调高）"
         required: true
         default: "off"
         type: choice

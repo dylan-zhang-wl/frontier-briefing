@@ -79,7 +79,7 @@
   - 名字: 本月 Gemini 配音花费
     阶段: 开跑前
     脚本或函数: pipeline/orchestrator/ledger.py（每期 花费.json、每月 测试版/月度账本/<年-月>.json）；pipeline/orchestrator/steps.py 的 Voice.decide
-    查什么: 本月累计花费是否到上限（pipeline/voice_profile.json 里 $8，用户 11-02 定保持不变）；没到时这一期的预算取"--budget-usd（默认 0.6）减本期已花"和"上限减本月已花"里小的那个
+    查什么: 本月累计花费是否到上限（pipeline/voice_profile.json 里 $10，用户 12-20 从 $8 调高）；没到时这一期的预算取"--budget-usd（默认 0.6）减本期已花"和"上限减本月已花"里小的那个
     没过时的处理: 换备用（现行，本月剩的钱少于 $0.55、不够录一整期时整期改走 MiMo 复刻；12-20 改，原来是到 90%）
 
   # 7.4｜H7（fd doctor、第 10 步）

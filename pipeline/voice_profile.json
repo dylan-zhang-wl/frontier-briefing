@@ -1355,7 +1355,7 @@
    }
   }
  },
- "每月 Gemini 配音上限美元（建议）": 8,
+ "每月 Gemini 配音上限美元（建议）": 10,
  "本月剩多少美元才用 Gemini 录一整期": 0.55,
  "声音包": "--package v3（读 pipeline/assets/music/v3/包.json，现在基于 E_新底乐避让：B 方向、6 秒片头，底乐是 Kevin MacLeod《Dreamer》＋自动避让，人声出来时淡下去、说话时比人声低 23 dB；11-02 起用，以前的亮底乐 B2 用 --package v3/B2 还能复现）",
  "周日搭档": {
