@@ -1105,6 +1105,7 @@ class _Taker:
             words = Q.transcribe_words(base["raw"], CACHE / "whisper" / base["key"])
             cuts = Q.chapter_cuts([spoken(u) for u in units], words, x)
             groups, spans = SP.plan_groups(units, bad, cuts, len(x))
+            ends = [0.0] + [k["秒"] for k in cuts] + [len(x) / SP.SR]
             self.patched.add(block)
         except (SP.CannotPatch, AssertionError) as e:
             return None, str(e) or "切句对不上"
@@ -1112,6 +1113,8 @@ class _Taker:
         for (a, z), span in zip(groups, spans):
             piece = "".join(units[a:z + 1]).strip()
             pest, best, n, why = est_seconds(piece), None, 0, ""
+            old = SP.region(x, span)
+            near = [SP.region(x, (ends[k], ends[k + 1])) if 0 <= k < len(units) else None for k in (a - 1, z + 1)]
             for k in range(SP.TRIES):
                 got = self._clip(cfg, piece, pest, k, tag, block, soft=True, mark={"句子补录": f"{a + 1}–{z + 1} 句"})
                 if got is None:
@@ -1121,11 +1124,13 @@ class _Taker:
                 y = SP.read_wav(got[1])
                 i, j = SP.speech_edges(y)
                 y = y[i:j]
-                good, rec = SP.fit(SP.region(x, span), y)
-                if good:                       # 接得上的才花时间对稿
-                    q = self._judge(*got, piece, pest, k)["qc"]
-                    if q.get("需重录"):
-                        good, rec["不合适"] = False, "还念错：" + "；".join(q["原因"])[:160]
+                good, rec = SP.fit(old, y, *near)
+                if good:                       # 接得上的才花时间对稿、量音色
+                    j = self._judge(*got, piece, pest, k, measure)
+                    if j["qc"].get("需重录"):
+                        good, rec["不合适"] = False, "还念错：" + "；".join(j["qc"]["原因"])[:160]
+                    elif timbre_failed(j):
+                        good, rec["不合适"] = False, "音色不像"
                 if good and (best is None or SP.misfit(rec) < SP.misfit(best[0])):
                     best = (rec, y)
                     break

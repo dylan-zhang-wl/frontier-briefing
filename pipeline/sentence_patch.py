@@ -7,12 +7,17 @@
 做法（tts._Taker.series 在整块重录之前先试这里；只用于 Gemini，MiMo 备用不花钱、照旧）：
   1. 底条：有错、但音高、音色、语速都过线的那一条里，错句最少的。没有这样的底条就不做，照旧整块重录。
   2. 找错句：按对稿结果（念错、数字、单位、漏念、专名）定位到第几句；定不了位就不做。
-  3. 切口：只切在句子之间的停顿里（逐词时间定位，再找最长的一段静音）。停顿太短、对不上的句界不切，把相邻那句一起重录。
+  3. 切口：只切在句子之间的停顿里（逐词时间定位，再找最长的一段静音）。停顿太短、对不上的句界不切，把相邻那句一起重录；
+     要换的一段不到 MIN_GROUP_S 秒，也把相邻较短的一句带上（单独念两三秒的短句，响度、快慢常和整段不一样）。
   4. 补录：同一个声音、同一句语气，只念那一句（或那一组）。先单独对稿；还错、或接上去不合适就再录，最多 TRIES 次。
-  5. 接得上才接：和底条里同一句比，音高差、快慢、响度都要在线内（FIT）；响度差用固定增益补平。换掉的只有说话的那一段，
+  5. 接得上才接（FIT）：快慢、响度和底条里同一段比要在线内，响度差再用固定增益补平；音高要么和底条同一段差不多，要么和前后
+     两句的落差不超过这个声音平时相邻两句的落差；量不出音高的不接；音色判"重录"的不接。换掉的只有说话的那一段，
      句子前后的停顿用底条原来的；两头各 8 毫秒淡入淡出。
   6. 接好以后整块重新对稿、量音高音色（和别的条同一套）：多出底条没有的错就整条不要，退回整块重录。
-qc.json 那一条写"句子补录"：底条第几条、换了哪几句、各录几次、音高差、时长比、增益、切口静音多长。"""
+qc.json 那一条写"句子补录"：底条第几条、换了哪几句、各录几次、音高差、时长比、增益、切口静音多长。
+门槛怎么定的（2026-12-20 云端拿 12-17 的三块真录音量，花了 $0.10）：8 秒以上的句子单独补 4 句都接得上，2–3 秒的短句 5 句只成 1 句，
+所以要换的一段至少 7 秒；同一块整块录两次，同一句音高本来就差 0.3–4.4 个半音、时长 0.81–1.30 倍、响度 1.6 分贝以内；
+一条里相邻两句的音高落差，中间值 2.1 个半音，三成半超过 3 个。"""
 import re
 import wave
 
@@ -24,11 +29,12 @@ KEY, ENV = "只重录念错的句子", "FD_SENTENCE_PATCH"
 SR = 24000
 TRIES = 3                 # 一组句子最多补录几次（一次约十来秒音频）
 MIN_GAP_S = 0.12          # 句界两边的停顿至少这么长才切
+MIN_GROUP_S = 7.0         # 一组至少这么长（不够就带上相邻的一句）
 MAX_GROUP_S = 32.0        # 一组（错句＋切不开的邻句）最长多少秒
 MAX_SHARE = 0.5           # 各组加起来超过这一块的一半，就不如整块重录
 FADE_S = 0.008
 QUIET_DB = -45.0          # 和 tts_qc.chapter_cuts 同一条静音线（相对满刻度）
-FIT = {"音高半音": 1.5, "时长比": (0.85, 1.18), "增益dB": 6.0}
+FIT = {"音高半音": 1.5, "和邻句音高半音": 3.0, "时长比": (0.85, 1.18), "增益dB": 3.0}
 
 
 class CannotPatch(Exception):
@@ -156,17 +162,24 @@ def plan_groups(units, bad, cuts, n_samples):
 
     def t(b):
         return 0.0 if b < 0 else n_samples / SR if b >= len(units) - 1 else cuts[b]["秒"]
-    groups = []
-    for i in sorted(bad):
-        a, z = i, i
+    def widen(a, z):
         while not ok(a - 1):
             a -= 1
         while not ok(z):
             z += 1
-        if groups and a <= groups[-1][1] + 1:
-            groups[-1] = (groups[-1][0], max(z, groups[-1][1]))
-        else:
-            groups.append((a, z))
+        return a, z
+    last, groups = len(units) - 1, []
+    for i in sorted(bad):
+        a, z = widen(i, i)
+        while t(z) - t(a - 1) < MIN_GROUP_S:
+            more = [widen(*g) for g in ((a - 1, z), (a, z + 1)) if g[0] >= 0 and g[1] <= last]
+            if not more:
+                break
+            a, z = min(more, key=lambda g: t(g[1]) - t(g[0] - 1))
+        while groups and a <= groups[-1][1] + 1:
+            b = groups.pop()
+            a, z = min(a, b[0]), max(z, b[1])
+        groups.append((a, z))
     spans = [(t(a - 1), t(z)) for a, z in groups]
     total = n_samples / SR
     if any(e - s > MAX_GROUP_S for s, e in spans):
@@ -176,23 +189,30 @@ def plan_groups(units, bad, cuts, n_samples):
     return groups, spans
 
 
-def fit(old, new):
-    """补录的一句（只留说话部分）和底条里同一句比 → (合不合适, 记录)。"""
-    po, pn = Q.pitch_stats(old), Q.pitch_stats(new)
-    ho, hn = po.get("音高中位数Hz"), pn.get("音高中位数Hz")
-    enough = min(po.get("有声秒数") or 0, pn.get("有声秒数") or 0) >= Q.PITCH_MIN_VOICED_S
-    st = round(Q.semitones(hn, ho), 2) if ho and hn and enough else None
+def _hz(x, least):
+    p = Q.pitch_stats(x) if x is not None and len(x) else {}
+    return p.get("音高中位数Hz") if (p.get("有声秒数") or 0) >= least else None
+
+
+def fit(old, new, before=None, after=None):
+    """补录的一段（只留说话部分）接不接得上 → (合不合适, 记录)。old：底条里同一段；before、after：底条里前一句、后一句（没有就不比）。"""
+    ho, hn = _hz(old, Q.PITCH_MIN_VOICED_S), _hz(new, Q.PITCH_MIN_VOICED_S)
+    st = round(Q.semitones(hn, ho), 2) if ho and hn else None
+    jump = [round(Q.semitones(hn, h), 2) if h and hn else None for h in (_hz(before, 0.5), _hz(after, 0.5))]
+    near = [abs(v) for v in jump if v is not None]
     ratio = round(len(new) / max(1, len(old)), 3)
     a, b = speech_db(old), speech_db(new)
     gain = round(a - b, 2) if a is not None and b is not None else None
     why = []
-    if st is not None and abs(st) > FIT["音高半音"]:
-        why.append(f"音高差 {st:+.1f} 个半音")
+    if hn is None:
+        why.append("有声部分太短，量不出音高")
+    elif not (st is not None and abs(st) <= FIT["音高半音"]) and not (near and max(near) <= FIT["和邻句音高半音"]):
+        why.append(f"音高和原来差 {st:+.1f} 个半音、和前后句差 {max(near, default=0):.1f} 个" if st is not None else "音高接不上")
     if not FIT["时长比"][0] <= ratio <= FIT["时长比"][1]:
         why.append(f"快慢差太多（时长是原来的 {ratio:.2f} 倍）")
     if gain is None or abs(gain) > FIT["增益dB"]:
         why.append("响度差太多")
-    return not why, {"音高差半音": st, "时长比": ratio, "增益dB": gain, **({"不合适": "、".join(why)} if why else {})}
+    return not why, {"音高差半音": st, "和前后句音高差": jump, "时长比": ratio, "增益dB": gain, **({"不合适": "、".join(why)} if why else {})}
 
 
 def misfit(rec):

@@ -80,6 +80,7 @@ class Base(unittest.TestCase):
         self.after = None                       # 接好的整块，转写时多出来的毛病
         ps = [mock.patch.object(tts, "CACHE", Path(self.t.name)), mock.patch.object(Q, "transcribe", self.transcribe),
               mock.patch.object(Q, "transcribe_words", self.words),
+              mock.patch.object(SP, "MIN_GROUP_S", 2.0),                  # 测试稿每句只有三秒左右；带邻句的规矩在 Parts.test_groups 里测
               mock.patch.dict(os.environ, {"FD_QC_NUMBERS": "on", "FD_QC_ASR2": "off", "FD_SENTENCE_PATCH": "on"})]
         for p in ps:
             p.start()
@@ -159,13 +160,13 @@ class Series(Base):
         self.assertEqual(self.e.texts, [TEXT, TEXT])
 
     def test_gain_follows_base(self):
-        _, best, _ = self.run_series(lambda n, t: dict(bad_first(n, t), amp=0.12 if n == 0 else 0.08))
-        self.assertAlmostEqual(best["句子补录"]["换了"][0]["增益dB"], 3.5, delta=0.3)
+        _, best, _ = self.run_series(lambda n, t: dict(bad_first(n, t), amp=0.12 if n == 0 else 0.095))
+        self.assertAlmostEqual(best["句子补录"]["换了"][0]["增益dB"], 2.0, delta=0.3)
         x, (s, e) = SP.read_wav(best["raw"]), best["句子补录"]["换了"][0]["在第几秒"]
         self.assertAlmostEqual(SP.speech_db(x[int(s * SR):int(e * SR)]), SP.speech_db(x[:int((s - 0.3) * SR)]), delta=0.3)
 
     def test_retry_until_pitch_fits(self):
-        hz = {1: 190.0, 2: 185.0}                      # 前两次补录音高差 2 个半音以上，第三次合适
+        hz = {1: 200.0, 2: 198.0}                      # 前两次补录音高差 3 个半音以上，第三次合适
         _, best, _ = self.run_series(lambda n, t: dict(bad_first(n, t), hz=hz.get(n, 165.0)))
         self.assertEqual(best["句子补录"]["换了"][0]["录了几次"], 3)
         self.assertEqual(len(self.e.texts), 4)
@@ -227,12 +228,51 @@ class Parts(unittest.TestCase):
                 if q["需重录"]:
                     self.assertEqual(SP.error_units(u, q, tts.spoken), want, say)
 
+    @staticmethod
+    def plan(bad, at, gaps, total):
+        return SP.plan_groups(["a"] * (len(at) + 1), bad, [{"对上": True, "静音秒": g, "秒": s} for s, g in zip(at, gaps)], int(total * SR))
+
     def test_groups(self):
-        cuts = [{"对上": True, "静音秒": .4, "秒": 3.0}, {"对上": True, "静音秒": .02, "秒": 6.0}, {"对上": True, "静音秒": .4, "秒": 9.0}]
-        g, s = SP.plan_groups(["a"] * 4, {1}, cuts, 14 * SR)
-        self.assertEqual((g, s), ([(1, 2)], [(3.0, 9.0)]))
-        with self.assertRaises(SP.CannotPatch):
-            SP.plan_groups(["a"] * 4, {0, 1, 3}, cuts, 14 * SR)
+        at = [8.0, 11.0, 15.0, 24.0, 33.0]                                  # 六句：8、3、4、9、9、7 秒
+        self.assertEqual(self.plan({3}, at, [.4] * 5, 40), ([(3, 3)], [(15.0, 24.0)]))               # 够长：只换这一句
+        self.assertEqual(self.plan({1}, at, [.4] * 5, 40), ([(1, 2)], [(8.0, 15.0)]))                # 3 秒的短句：带上较短的邻句
+        self.assertEqual(self.plan({3}, at, [.4, .4, .4, .02, .4], 40), ([(3, 4)], [(15.0, 33.0)]))  # 停顿太短切不开：连下一句
+        self.assertEqual(self.plan({1, 2}, at, [.4] * 5, 40)[0], [(1, 2)])                           # 两组挨着就并成一组
+        for bad in ({0, 1, 3}, {0, 3, 4}):                                                           # 超过一半：不如整块重录
+            with self.assertRaises(SP.CannotPatch):
+                self.plan(bad, at, [.4] * 5, 40)
+
+    def test_fit(self):
+        def why(new, old=tone(3), near=(tone(3), tone(3))):
+            good, rec = SP.fit(old, new, *near)
+            self.assertEqual(good, "不合适" not in rec)
+            return rec.get("不合适", "")
+        self.assertEqual(why(tone(3)), "")
+        self.assertEqual(why(tone(3, 187)), "")                             # 和原来差 2.2 个半音，但和前后句落差在平时范围里
+        self.assertEqual(why(tone(3, 150), old=tone(3, 150), near=(tone(3, 200), tone(3, 200))), "")        # 本来落差就大，和原来一样就行
+        self.assertIn("音高", why(tone(3, 200)))
+        self.assertIn("音高", why(tone(3, 187), near=(tone(3), tone(3, 230))))
+        self.assertIn("量不出音高", why(tone(0.8), old=tone(0.8)))             # 量不出就不算接得上
+        self.assertIn("快慢", why(tone(3.8)))
+        self.assertIn("响度", why(tone(3, amp=0.08)))
+
+    def test_timbre_blocks_the_clip(self):
+        class C(Base):
+            def runTest(self):
+                pass
+        c = C()
+        c.setUp()
+        try:
+            seen = []
+
+            def m(tk):
+                seen.append(str(tk["raw"]))
+                return {"音高": {"超出": False, "偏差半音": 0.0}, "音色": {"判定": "重录" if len(seen) > 1 else "通过", "相似度": 0.3}}
+            with mock.patch.object(tts, "_pitch_measure", lambda *a, **k: m):
+                _, best, _ = c.run_series(bad_first)
+            self.assertNotIn("句子补录", best)
+        finally:
+            c.doCleanups()
 
 
 if __name__ == "__main__":
