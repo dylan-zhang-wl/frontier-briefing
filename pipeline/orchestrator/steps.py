@@ -1455,8 +1455,32 @@ class Video(Step):
                             back.append("%s 第 %d 个日子的 shot" % (where, k + 1))
         return (n, ok, back) if n else None
 
+    def engine_why(self, c):
+        """第 14 步配视频旁白（组装时旁白对不上要重配、导演重配旁白）用哪个声音：(引擎, 为什么)。
+        原来只看第 11 步记的"视频引擎"。11-28 补（经验库第 100 件，11-22 运行 45023502009）：云端测试 gemini=off 从第 14 步
+        接着跑，第 11 步的记录来自那天早上用 Gemini 的正式运行，这里组装预算又是 $0，旁白一要重配就 BudgetExceeded，
+        没有像第 11 步那样改走备用。现在和第 11 步（Voice.decide）一样，命令行 --use-backup 就用 MiMo 备用；另外，这一期根本
+        没有视频旁白的人声（voice.json 或各章 wav 不在）、又不是离线时也用备用——这里 Gemini 预算是 $0，配不了，整段重配
+        也不会一段 Gemini 一段 MiMo。第 11 步用 Gemini 配好了旁白的正式运行不变（月度过 90% 也不在这里半路换声音）。"""
+        st11 = c.state.step("voice") or {}
+        rec = (st11.get("附加") or {}).get("视频引擎") or "gemini"
+        if rec == "mimo":
+            return "mimo", "第 11 步视频旁白用的是 MiMo 备用"
+        if getattr(c, "force_backup", False):
+            return "mimo", "命令行要求用备用（--use-backup）"
+        vdir = c.p(VIDEO_VOICE)
+        # 现有视频旁白人声是 MiMo 配的（比如这一步组装时刚因为人声不在改走备用重配过）：导演重配也用它，不在同一步里换回 Gemini
+        if str((read_json(vdir / "voice.json", {}) or {}).get("engine", "")).lower() == "mimo":
+            return "mimo", "现有视频旁白人声是 MiMo 备用配的"
+        # 只在第 11 步记着"做完"时看（还没配音时的 --dry-run 计划照旧）。旁白等导演再录的（12-20 起的平常日子），第 11 步是有意没录、
+        # 不是人声丢了：照旧用主声音，不走这一条（12-26 合并时加）
+        if st11.get("状态") == DONE and not c.offline and not self.waiting(c) and not (
+                (vdir / "voice.json").exists() and any((vdir / "chapters").glob("*.wav"))):
+            return "mimo", "这一期没有视频旁白的人声（%s 里没有 voice.json 或各章 wav），第 14 步 Gemini 预算是 $0，改走备用" % VIDEO_VOICE
+        return rec, ""
+
     def engine(self, c):
-        return ((c.state.step("voice") or {}).get("附加") or {}).get("视频引擎") or "gemini"
+        return self.engine_why(c)[0]
 
     def command(self, c):
         return c.py(TOOLS / "video3_build.py", c.issue, "--no-gen", "--budget-usd", "0",
@@ -1477,7 +1501,7 @@ class Video(Step):
         return silent_media(read_json(c.p("11_视频v3/video3_media.json"), {}) or {})
 
     def voice_and_build(self, c):
-        """导演写的旁白没用上：当场录第 6 步的旁白（先主声音，不成再换备用，和第 11 步同一套），再按老路组装。
+        """导演写的旁白没用上：当场录第 6 步的旁白（先主声音，不成再换备用，和第 11 步同一套；命令行 --use-backup 时直接用备用），再按老路组装。
         返回 (成没成, 一句话, 提醒, 附加, 组装的输出)。无声样片先挪进导演文件夹留底：录不成时这一期就不放视频，绝不放无声的。"""
         vs, old = c.steps["voice"], c.p("11_视频v3")
         if old.exists():
@@ -1487,8 +1511,8 @@ class Video(Step):
             keep.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(old), str(keep))
         warns, real = ["导演写的旁白没用上，第 14 步当场补录第 6 步的旁白（12-20 以前 29 期一次都没有过，查导演为什么没写成）"], ""
-        usd = self.narration_budget(c)[0]
-        for backup in (False, True):
+        usd, eng = self.narration_budget(c)
+        for backup in ((True,) if eng == "mimo" else (False, True)):       # --use-backup 时不先试主声音（12-26 合并时加）
             t0 = time.time()
             rc, out = c.run(self, vs.vid_cmd(c, backup, 0.0 if backup else usd), "补录视频旁白·%s" % ("MiMo 备用" if backup else "主声音"),
                             timeout=vs.timeout)
@@ -1499,7 +1523,7 @@ class Video(Step):
             warns.append("第 14 步补录视频旁白，%s没配成（%s）：%s" % ("备用" if backup else "主声音", vs.classify(out), _err(out)))
         if not real:
             return False, "视频旁白补录没成，这一期网页不放视频", warns, {}, ""
-        extra = {"视频引擎": {"引擎": real, "为什么": "导演写的旁白没用上，第 14 步补录第 6 步的旁白"}}
+        extra = {"视频引擎": {"引擎": real, "原因": "导演写的旁白没用上，第 14 步补录第 6 步的旁白"}}
         rc, out = c.run(self, c.py(TOOLS / "video3_build.py", c.issue, "--no-gen", "--budget-usd", "0",
                                    *(["--engine", "mimo"] if real == "mimo" else [])), "补录后组装视频")
         if rc != 0:
@@ -1698,6 +1722,10 @@ class Video(Step):
             return R(SKIPPED, "视频旁白没配成，这一期不出视频", go_on=True)
         smsg, swarns, sextra = self.shots(c)            # 11-07：组装前截原文截图；不管成没成都往下
         wait = self.waiting(c)                           # 12-20：旁白等导演再录——先出无声样片，给导演当参考
+        eng, ewhy = self.engine_why(c)                  # 11-28：第 14 步自己改走备用时记下来（第 11 步就是备用、用主声音时不记，和原来一样）
+        if eng == "mimo" and (v.get("视频引擎") or "gemini") != "mimo":
+            sextra = dict(sextra, 视频引擎={"引擎": "mimo", "原因": ewhy})
+            swarns = swarns + ["第 14 步要重配视频旁白时用 MiMo 备用声音（%s）" % ewhy]
         rc, out = c.run(self, self.draft_cmd(c) if wait else self.command(c), "无声样片" if wait else "组装视频")
         if rc != 0:
             return R(FAILED, "视频没组装成，这一期网页不放视频：" + "；".join(key_lines(out, 3)), swarns, sextra, go_on=True)

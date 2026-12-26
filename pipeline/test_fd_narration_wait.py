@@ -163,6 +163,30 @@ class Video(Base):
         self.assertTrue(any("当场补录" in w for w in r.warns))                        # 报告里看得见
         self.assertTrue((self.issue / steps.DIRECTOR_DIR / "无声样片_11_视频v3").exists())
 
+    def test_waiting_is_not_missing_voice(self):
+        """第 14 步"人声不在就改走备用"（经验库第 100 件）不算有意没录的这种：照旧主声音、有预算，也不提醒改走备用。"""
+        c = self.ctx()
+        self.voice(c)
+        self.assertEqual(steps.BY_KEY["video"].engine_why(c), ("gemini", ""))
+        self.assertGreater(steps.BY_KEY["video"].narration_budget(c)[0], 0)
+        r = self.video(c)
+        self.assertNotIn("视频引擎", r.extra)
+        self.assertFalse(any("MiMo" in w for w in r.warns))
+
+    def test_waiting_then_use_backup(self):
+        """第 11 步等着导演，第 14 步带 --use-backup 接着跑：导演用备用；导演没写成，补录直接用备用，不先试主声音。"""
+        for director, want in (("写成", ["无声样片", "视频导演"]),
+                               ("退回", ["无声样片", "视频导演", "补录视频旁白·MiMo 备用", "补录后组装视频"])):
+            c = self.ctx(director)
+            self.voice(c)
+            c.cmds.clear()
+            c.force_backup = True
+            r = self.video(c)
+            self.assertEqual((self.labels(c), r.status), (want, steps.DONE))
+            cmd = [str(x) for x in dict(c.cmds)["视频导演"]]
+            self.assertEqual((cmd[cmd.index("--engine") + 1], cmd[cmd.index("--voice-budget") + 1]), ("mimo", "0.000"))
+            self.assertEqual(r.extra["视频引擎"]["引擎"], "mimo")
+
     def test_only_pictures(self):
         c, r = self.go("只导画面")
         self.assertEqual((self.labels(c), r.status, self.media), (["无声样片", "视频导演"], steps.DONE, REAL))
