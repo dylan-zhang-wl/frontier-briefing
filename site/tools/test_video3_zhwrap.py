@@ -454,5 +454,58 @@ class Browser(unittest.TestCase):
         self.assertEqual(r["len"], 4)
 
 
+class Glue2(unittest.TestCase):
+    """2026-12-08 加（zh_breaks.py 文件头第 6 条，环境变量 FD_ZH_WRAP_GLUE2）：第二批补漏，只拿掉能换行的地方。"""
+
+    def setUp(self):
+        if not have_breaker():
+            self.skipTest("没装 budoux、jieba")
+
+    def br(self, s, value=""):
+        """换行点写成｜，能换行的普通空格留着，不换行空格写成~。"""
+        import zh_breaks
+        with mock.patch.dict(os.environ, {"FD_ZH_WRAP_GLUE2": value}):
+            return zh_breaks.phrase_breaks(s).replace(ZW.ZW, "｜").replace(ZW.NBSP, "~").replace(ZW.WJ, "")
+
+    def test_one_number(self):
+        self.assertEqual(self.br("约 2 万 4 千篇", "off"), "约 2~万 4~千篇")          # 12-07：断在"万"后面的空格
+        self.assertEqual(self.br("约 2 万 4 千篇"), "约 2~万~4~千篇")
+        for s, want in (("谷歌把约 2 万 4 千篇数学论文交给机器", "2~万~4~千篇"), ("共 3 万 5 百人参加", "3~万~5~百人"),
+                        ("用户 1 亿 2000 万", "1~亿~2000~万"), ("全国有2万4千个网点", "2万4千个")):
+            self.assertIn(want, self.br(s), s)
+
+    def test_too_wide_left_alone(self):
+        """粘住以后太宽的不粘：窄栏里会折成"约｜1 亿 2000 万｜美元"三行，不如原来的两行（12-08 在 12-07 那张卡上量过）。"""
+        for s in ("约 1 亿 2000 万美元", "卖出 1 亿 2 千万台"):
+            self.assertEqual(self.br(s), self.br(s, "off"), s)
+
+    def test_two_numbers_still_break(self):
+        for s in ("从 2 万 3 万涨到 5 万", "售价 2 万 4 月上市", "用户 1 亿 2026 年翻倍", "Qwen2 万 4 千"):
+            self.assertEqual(self.br(s), self.br(s, "off"), s)
+
+    def test_words(self):
+        self.assertIn("露｜了｜面", self.br("鲁宾天文台 2025 年的数据里露了面", "off"))
+        self.assertIn("露了面", self.br("鲁宾天文台 2025 年的数据里露了面"))
+        self.assertIn("拷｜走", self.br("苹果递交草案：唐坦拷走数万份机密文件", "off"))
+        self.assertIn("拷走", self.br("苹果递交草案：唐坦拷走数万份机密文件"))
+
+    def test_words_not_glued(self):
+        for s in ("苹果在中国能走多远。", "国内走了另一条路。", "管制盯着的已不只是芯片", "周期长，给了它机会。"):
+            self.assertEqual(self.br(s), self.br(s, "off"), s)
+
+    def test_only_removes_and_text_kept(self):
+        for s in ("12 月 7 日，谷歌把约 2 万 4 千篇数学论文，交给机器逐篇核对。", "一排机柜断了电，地上拉着线", "**2 万 4 千篇**[^s07]论文里露了面"):
+            new, old = self.br(s), self.br(s, "off")
+            self.assertEqual(new.replace("｜", "").replace("~", " "), s)
+            self.assertLess(new.count("｜") + new.count(" "), old.count("｜") + old.count(" "))
+            self.assertTrue(ZW.same_text(s, new.replace("｜", ZW.ZW).replace("~", ZW.NBSP)))
+
+    def test_switch_off_not_called(self):
+        import zh_breaks
+        with mock.patch.object(zh_breaks, "_glue2_positions", side_effect=AssertionError), \
+                mock.patch.object(zh_breaks, "_one_number", side_effect=AssertionError):
+            self.br("约 2 万 4 千篇里露了面", "off")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

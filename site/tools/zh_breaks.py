@@ -16,6 +16,14 @@
    · 数量短语不断开：上、下、这、那、每、同、另、前、后紧跟"一"、再跟一个汉字时，这三个字中间不换行（下一任、下一财年、同一家）；
    · 名词后面跟一个单字名词不断开：jieba 词性标注（jieba.posseg）里前一个是两字以上的名词、后一个是单字名词（n、ng）时，
      两者之间不换行（平头哥、网页版、调用量）。这类单字多半是词尾，甩到下一行就是拆词。
+6. 第二批补漏（2026-12-08 加，环境变量 FD_ZH_WRAP_GLUE2=off 关掉，和加以前逐字相同；同样只拿掉能换行的地方、不加）：
+   · 一个数分两截写的不断开："约 2 万 4 千篇"（12-07 视频对比卡条尾折成"约 2 万｜4 千篇"）。断的不是换行点，是"万"和"4"之间那个
+     普通空格：第 3 条只管"数字＋空格＋汉字"，管不到"万＋空格＋数字"。万后面跟 几千、几百，亿后面跟 几千、几百、几万的，
+     中间的空格换成不换行空格，和后面的量词也不断；"2 万 3 万"这类两个数照旧能断；
+     连着后面粘住的字超过 6 个字宽的不粘（"1 亿 2000 万美元"）：对比卡条尾一栏约 5.5 个字宽，粘死了会折成三行、"美元"单掉一行；
+   · 动词和宾语中间插了"了、过、着"的不断开：三样都是单字，而且去掉中间那个字是 jieba 词典里的词（露了面→露面、受了损→受损。
+     11-30 视频引语卡"露了｜面"）；
+   · 单字动词＋"走"不断开（拷走，12-01 视频时间轴"拷｜走"）；"能走多远"的"能"这类助动词不算。
 
 依赖（只在组装时用，网页运行时不需要）：budoux、jieba，装在 ~/.venvs/frontier-daily：
     uv pip install --python ~/.venvs/frontier-daily/bin/python budoux jieba
@@ -73,6 +81,13 @@ STATS = {"strings": 0, "budoux": 0, "kept": 0, "extra": 0, "glued": 0}
 GLUE_ENV = "FD_ZH_WRAP_GLUE"   # 2026-11-21：两个工具同错时的补漏（文件头第 5 条）；写 off 关掉
 _OFF = ("off", "0", "false", "no", "关", "关闭", "关掉")
 DEM_ONE = re.compile(r"[上下这那每同另前后]一(?=[\u4e00-\u9fff])")   # 数量短语：下一任、同一家、前一天
+GLUE2_ENV = "FD_ZH_WRAP_GLUE2"   # 2026-12-08：第二批补漏（文件头第 6 条）；写 off 关掉
+_GAP = "[ " + NBSP + ZW + "]*"
+_NUM = r"[0-9][0-9.,]*" + _GAP
+ONE_NUMBER = re.compile(r"(?<![A-Za-z0-9.,])" + _NUM + "(?:万" + _GAP + _NUM + "[千百]|亿" + _GAP + _NUM + "(?:[千百]万?|万))"
+                        + "(?:" + ZW + "(?=[篇个人名家位条台块张片枚颗辆架套件种项次份字元美吨米]))?")
+ONE_NUMBER_MAX = 6          # 一个数连着后面粘住的字，最多几个字宽才粘（_width 的算法）
+AUX_V = "能会要想该可得敢肯愿"      # 助动词：后面的"走"是另一个动词（能｜走多远）
 NOUN_L = ("vn", "j")          # 前一个词：词性以 n 开头（n、nr、ns、nt、nrt……）或 vn、j 的算名词；
 NOT_L = ("nz",)               #   nz 不算（jieba 词典把"转载自"标成 nz，"转载自｜科创板日报"这类会被误粘）
 NOUN_1 = ("n", "ng")          # 单字名词
@@ -81,6 +96,46 @@ NOUN_1 = ("n", "ng")          # 单字名词
 def glue_on():
     """补漏开着没有：环境变量 FD_ZH_WRAP_GLUE 写 off／0／关…… 就关，其余（包括没设）都开。"""
     return str(os.environ.get(GLUE_ENV) or "").strip().lower() not in _OFF
+
+
+def glue2_on():
+    """第二批补漏开着没有：规则同 glue_on，环境变量是 FD_ZH_WRAP_GLUE2。"""
+    return str(os.environ.get(GLUE2_ENV) or "").strip().lower() not in _OFF
+
+
+def _glue2_positions(seg):
+    """第二批补漏里看词的两条（文件头第 6 条后两点）：返回不许换行的位置，写法同 _glue_positions。"""
+    no = set()
+    if not re.search("[了过着走]", seg):
+        return no
+    try:
+        import jieba.posseg as pseg
+        toks = [(w, f) for w, f in pseg.cut(seg)]
+        known = _jieba.dt.FREQ
+    except Exception:  # noqa: BLE001  词性标注出错就不补，不挡组装
+        return no
+    if "".join(w for w, _ in toks) != seg:
+        return no
+    pos = 0
+    for k, (w, _f) in enumerate(toks):
+        if k and len(w) == 1 and CJK.match(w):
+            a, fa = toks[k - 1]
+            if w == "走" and len(a) == 1 and fa in ("v", "vg") and a not in AUX_V:
+                no.add(pos)
+            if k >= 2 and a in ("了", "过", "着") and len(toks[k - 2][0]) == 1 and known.get(toks[k - 2][0] + w):
+                no.update((pos - 1, pos))
+        pos += len(w)
+    return no
+
+
+def _one_number(s):
+    """一个数分两截写的（2 万 4 千篇）中间不换行：去掉里面的换行点，空格换成不换行空格。s 是加好换行点的整段。"""
+    def one(m):
+        t, j = m.group(0).replace(ZW, "").replace(" ", NBSP), m.end()
+        while j < len(s) and s[j] not in ZW + " *[" + CLOSE + OPEN:      # 后面到下一个能换行的地方为止，都和这个数连在一起
+            j += 1
+        return t if _width(t + s[m.end():j]) <= ONE_NUMBER_MAX else m.group(0)
+    return ONE_NUMBER.sub(one, s)
 
 
 def _glue_positions(seg):
@@ -218,6 +273,11 @@ def _segment(seg):
         n0 = len(keep)
         keep = [i for i in keep if i not in g]
         STATS["glued"] += n0 - len(keep)
+    if glue2_on():  # 2026-12-08：第二批补漏（文件头第 6 条），也是算完以后才拿掉
+        g = _glue2_positions(seg)
+        n0 = len(keep)
+        keep = [i for i in keep if i not in g]
+        STATS["glued"] += n0 - len(keep)
     out, last = [], 0
     for i in keep:
         out.append(seg[last:i])
@@ -252,4 +312,6 @@ def phrase_breaks(s):
     STATS["strings"] += 1
     parts = TOKEN.split(s.replace(ZW, ""))
     out = "".join(p if (TOKEN.fullmatch(p) or not p) else _segment(glue(p)) for p in parts)
+    if glue2_on():
+        out = _one_number(out)
     return re.sub(ZW + r"(?=\[\^s\d+\])", "", out)   # 上标前面不留换行点（上标要和前一个字粘在一起）
