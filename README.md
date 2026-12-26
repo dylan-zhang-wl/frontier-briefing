@@ -178,6 +178,7 @@
 - `对稿第二个听写模型`（11-15 加）：Whisper 和原稿不带声调的拼音对不上的地方（英文名除外），截几秒交给 SenseVoiceSmall、Paraformer-zh 再听，至少一个也听错才算念错、重录（最多 2 次）；两个都听成原稿就是 Whisper 听错，不重录。11-16 补：挨着英文名的中文差异也拆出来复核；"小艺"写成"小一"这类同音不再误判；专名读音清单、读音表"人名"里用汉字写的名字（黄仁勋）只差声调的也复核，按带声调比。没装这两个模型时不复核。这两个开关没写按"关"，关掉就和加以前一样。规则见 `pipeline/tts_qc.py` 文件头。
 - `备用声音重录看时间`（12-08 加，12-20 用户定开；没写按关）：周日对谈用到 MiMo 备用声音时，重录前先看配音这一步还剩多少时间，来不及就只录来得及的、先录偏得最多的，其余用现有最好的一条往下合成，哪几轮没重录、偏多少写进日志和人声 qc.json"整集.提醒""整集.因时间没重录"（11-29 把关排了 38 条重录，撞上 5400 秒时限，整期没播客）。关掉就和加开关以前一样；Gemini 主声音、单人播客不受影响。只管一次：`FD_BACKUP_TIME=on`／`off`。
 - `视频`（11-17 加，默认开）：关掉就是这一期不出视频，管第 6–17 步——第 6 步只要播客和网页两份稿子，第 7 步（和第 9 步改后复查）不跑分镜检查、摘要写"视频：关，分镜不查"；第 10 步不要视频图，第 11 步不配视频旁白，第 14 步跳过，第 15 步把旧视频挪开、网页不带视频，第 14、15 步的说明写"视频：关"，报告、自检不把视频算"少了"。放行判定只在 MiMo 备用那天放过视频那几条：fd 记着第 14 或 15 步视频开关是"关"、期目录根上又有 `备用写稿.json` 而且它的"视频"写"关"，两个记号都在才算；只在这里关掉（没有 `备用写稿.json`）的一期，放行判定照旧当视频没出、不自动放行。MiMo 备用那天流程自动带 `FD_VIDEO=off`；平常正式出刊不要手动关。
+- 只用环境变量管的一项：`FD_REPORT_ACTUAL`（12-26 加，默认开）：调度报告按最后的成片写——只缺配图时写“只缺配图”，不叫“数据版”；缺的视频图按导演环节以后算；第 14 步的对齐误差取成片的。只改报告的字，放行判定不读这些；写 `off` 和改以前逐字一样。
 - 只管一次的话，在命令前加环境变量，比文件优先：`FD_MOTION=off ./fd run …`、`FD_DIRECTOR=off ./fd run …`、`FD_DIRECTOR_NARRATION=off ./fd run …`、`FD_VIDEO_ZH_WRAP=off ./fd run …`、`FD_EXCERPT_PHOTO=off ./fd run …`、`FD_QC_NUMBERS=off ./fd run …`、`FD_QC_ASR2=off ./fd run …`、`FD_VIDEO=off ./fd run …`；11-21 加的两个（11-21 用户看过并排图，定开）只管一次关掉就写 `FD_BARE_FIX=off`、`FD_CARD_SYNC=off`。
 - 视频配图卡收起前一张截图卡（11-21 加，11-21 用户看过并排图，定开；同日接进 `fd_开关.json` 的"配图收截图卡"，只管一次在命令前写 `FD_VIDEO_IMAGE_TAKE=on`／`off`）：配图卡说到时截图卡收起、配图立在截图卡的位置（11-16 英伟达章、DeepSeek 章那种）。说明见 `site/tools/README_video3.md`"配图＋动效结合"一节；等你看了并排图再定要不要常开。
 - 对比卡两处触发时刻（12-08 加，只用环境变量 `FD_CARD_CUE` 管，默认开，写 `off` 和改以前一样；不进第 14 步指纹，往期不重做）：各根条的触发词只在这张卡出来以后、下一块以前找，数按整个数认（12-07 "50%"认成了前面的"50 分"）；`卡片数值跟着旁白出`开着时，条、大数字、底注最晚在收卡前 1.2 秒出（12-04 的 3B 排在收卡以后，没出来）。说明见 `site/tools/README_video3.md`"11-21"一节。
@@ -197,6 +198,7 @@ $PY -m unittest pipeline/test_tts_qc_numbers.py pipeline/test_tts_qc_asr2.py   #
 $PY -m unittest pipeline/test_tts_qc_noise.py pipeline/test_tts_qc_magnitude.py pipeline/test_tts_pick_facts.py pipeline/test_sentence_patch.py   # 去掉转写幻觉句、量级存疑、挑条先比事实错、只重录念错的句子（假引擎、假听写）
 $PY -m unittest pipeline/test_fd_step14_backup.py pipeline/test_fd_narration_wait.py   # 第 14 步改走备用声音、视频旁白等导演再录（假的）
 $PY -m unittest pipeline/test_fd_voice_reserve.py              # 剩的钱够录一整期才用 Gemini，不够整期换备用（假账本）
+$PY -m unittest pipeline/test_fd_report_actual.py             # 调度报告按最后的成片写：对齐误差、缺图清单、只缺配图不叫数据版
 $PY -m unittest pipeline/test_dialog_time.py                    # 备用声音重录看时间（假引擎、假时钟；要 ffmpeg，约两分钟）
 $PY site/tools/test_make_issue_briefs.py                       # 要配的网页图没写画面描述就算要改
 $PY site/tools/test_video3_director.py                          # site/tools/ 下 test_*.py 同理

@@ -375,6 +375,12 @@ def video_switch():
     return True, "fd_开关.json 的“视频”写着“开”" if v in _ON else "fd_开关.json 的“视频”值认不出（%r），按“开”" % v
 
 
+def report_actual():
+    """调度报告按最后的成片写（12-26 加，默认开）：第 14 步的对齐中位误差取成片的，缺图清单按导演环节以后算，只缺配图不叫"数据版"。
+    只改报告的字，不改步骤状态、不进输入指纹。环境变量 FD_REPORT_ACTUAL=off 和加这个以前逐字一样。"""
+    return str(os.environ.get("FD_REPORT_ACTUAL") or "").strip().lower() not in _OFF
+
+
 def monthly_cap():
     prof = read_json(PROFILE, {}) or {}
     v = prof.get("每月 Gemini 配音上限美元（建议）")
