@@ -529,6 +529,18 @@ def thinking_ran_out(rec):
     return res.startswith("被截断") and out > 0 and int(rec.get("其中思考") or 0) >= 0.9 * out
 
 
+def cut_retry_on():
+    """被截断时关思考再要一次（12-26 加，默认开）。环境变量 FD_MIMO_CUT_RETRY=off 回到原来：只有思考占九成以上才重来。"""
+    return str(os.environ.get("FD_MIMO_CUT_RETRY") or "").strip().lower() not in ("off", "0", "false", "no", "关")
+
+
+def cut_with_thinking(rec):
+    """开着思考被截断，思考又没占到九成（thinking_ran_out 不管的那种）。12-18：写网页稿 64,000 里思考 50,638、正文写到最后几条
+    才断。思考和正文共用一个输出上限，关了思考，整个上限都给正文。关着思考还被截断的不算：那是正文真太长，停下。"""
+    return (cut_retry_on() and str(rec.get("结果") or "").startswith("被截断") and rec.get("深度思考") != "关"
+            and not thinking_ran_out(rec))
+
+
 # ---------------------------------------------------------------- 这一期
 class Issue:
     def __init__(self, day, issue_dir=None, edition=None):
@@ -1103,8 +1115,10 @@ class Driver:
             key, what = "write_" + k, "写%s稿" % k
             if self.count(key) >= 1:
                 # 接着跑：上一次是思考把上限用光（没写出正文），而且还没关思考重写过，就直接关思考重写这一次；别的情况停下
-                if self.last_runaway(what) and self.count(key + "_关思考") == 0:
-                    self.bump(key + "_关思考", "上次%s思考用光了上限，接着跑时关思考重写" % what)
+                #   12-26：开着思考被截断的也算，但同一个进程里已经关思考重来过（关思考_…）的不再来
+                cut = self.last_cut(what) and self.count("关思考_" + what) == 0
+                if (self.last_runaway(what) or cut) and self.count(key + "_关思考") == 0:
+                    self.bump(key + "_关思考", ("上次%s被截断，接着跑时关思考重写" if cut else "上次%s思考用光了上限，接着跑时关思考重写") % what)
                     self._write_file(k, write_task(self.iss, k, self.sec, self.video), 6, what, thinking="disabled")
                     continue
                 raise Stop("%s稿已经写过一次，文件却不在" % k)
@@ -1118,11 +1132,18 @@ class Driver:
         rows = [c for c in self.mimo.calls if c.get("做什么") == what]
         return bool(rows) and thinking_ran_out(rows[-1])
 
+    def last_cut(self, what):
+        """同上，看的是"开着思考被截断、思考没占到九成"。"""
+        rows = [c for c in self.mimo.calls if c.get("做什么") == what]
+        return bool(rows) and cut_with_thinking(rows[-1])
+
     def _ask(self, step, what, system, user, max_tokens, temperature, thinking=None):
         """调一次 MiMo。思考把输出上限用光、没写出正文（ThinkingRunaway）时，同一个任务关掉深度思考再要一次（只一次，记账、
-        在用量记录里标"深度思考：关"）；还不行就停。不改任何检查，只改 MiMo 这一次怎么写。"""
+        在用量记录里标"深度思考：关"）；还不行就停。不改任何检查，只改 MiMo 这一次怎么写。
+        12-26 加：开着思考被截断、思考没占到九成的，也这样再要一次（cut_with_thinking；开关 FD_MIMO_CUT_RETRY）。重来的这一次照样
+        受调用次数、token 上限和 --no-calls-after 管，到了就停。"""
         k = kind_of(what)
-        if thinking is None and k and any(thinking_ran_out(c) for c in self.mimo.calls if kind_of(c.get("做什么")) == k):
+        if thinking is None and k and any(thinking_ran_out(c) or cut_with_thinking(c) for c in self.mimo.calls if kind_of(c.get("做什么")) == k):
             thinking = "disabled"           # 这一份稿子之前思考就跑过头：后面写它、改它都直接关思考（省一次白跑，前后同一种写法）
         try:
             return self.mimo.call(step, what if not thinking else what + "_关思考", system, user, max_tokens, temperature,
@@ -1131,6 +1152,12 @@ class Driver:
             if thinking == "disabled" or self.count("关思考_" + what) >= 1:
                 raise
             self.bump("关思考_" + what, "%s：思考用光了 %s token 的上限，关思考重写" % (what, format(max_tokens, ",")))
+            return self.mimo.call(step, what + "_关思考", system, user, max_tokens, temperature, thinking="disabled")
+        except CallFailed:
+            if thinking == "disabled" or self.count("关思考_" + what) >= 1 or not self.last_cut(what):
+                raise
+            self.bump("关思考_" + what, "%s：开着思考被截断（上限 %s token），关思考重写" % (what, format(max_tokens, ",")))
+            say("第 %d 步 %s：开着思考被截断，关思考再要一次（只一次）" % (step, what))
             return self.mimo.call(step, what + "_关思考", system, user, max_tokens, temperature, thinking="disabled")
 
     def _write_file(self, kind, task, step, what, thinking=None):

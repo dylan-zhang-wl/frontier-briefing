@@ -423,7 +423,75 @@ class DriverLoop(unittest.TestCase):
         self.assertTrue(BW.thinking_ran_out({"结果": "失败：IncompleteRead(178 bytes read)", "秒": 900.6}))
         self.assertFalse(BW.thinking_ran_out({"结果": "失败：HTTP 400: bad", "秒": 900.6}))
 
-    def test_long_answer_truncation_is_not_treated_as_runaway(self):
+    def web_issue(self, t):
+        iss = make_issue(t)
+        put(iss.files["播客"], POD)(iss.dir)
+        put(iss.files["视频"], json.dumps(SB))(iss.dir)
+        return iss
+
+    CUT = usage(99690, 64000, think=50638)          # 12-18 写网页稿那次的真实用量：思考占 79%
+
+    def test_cut_with_thinking_retries_once_without_thinking(self):
+        with tempfile.TemporaryDirectory() as t:
+            iss = self.web_issue(t)
+            chat = FakeChat([("写这一期的网页稿", '{"半截', "length", self.CUT), ("写这一期的网页稿", json.dumps(WEB), "stop"),
+                             ("按程序检查的问题改网页稿", json.dumps(WEB), "stop")])
+            write_check(iss.dir, [{"名字": "网页数字", "要改": ["E001 的 3 找不到"]}])
+            d, fd = self.driver(iss, chat, [(2, 6, BW.WAITING, None, None), (2, 7, BW.WAITING, None, None), (0, None, None, None, None)])
+            self.assertEqual(d.run(), 0)
+            self.assertEqual([g["thinking"] for g in chat.got], [None, "disabled", "disabled"])     # 后面改这份也直接关
+            self.assertEqual(chat.got[0]["user"], chat.got[1]["user"])
+            self.assertEqual(json.loads(iss.p(BW.WEB_DRAFT).read_text(encoding="utf-8")), WEB)
+            calls = json.loads(iss.p(BW.USAGE).read_text(encoding="utf-8"))["调用"]
+            self.assertEqual([c["做什么"] for c in calls], ["写网页稿", "写网页稿_关思考", "改网页稿_检查_关思考"])
+
+    def test_cut_twice_stops_and_rerun_does_not_call_again(self):
+        with tempfile.TemporaryDirectory() as t:
+            iss = self.web_issue(t)
+            chat = FakeChat([("写这一期的网页稿", '{"半截', "length", self.CUT),
+                             ("写这一期的网页稿", '{"半截', "length", usage(99690, 64000, think=0))])
+            d, fd = self.driver(iss, chat, [(2, 6, BW.WAITING, None, None)])
+            self.assertEqual(d.run(), 2)
+            self.assertEqual(len(chat.got), 2)
+            self.assertFalse(iss.p(BW.WEB_DRAFT).exists())
+            again = FakeChat([])
+            d, fd = self.driver(iss, again, [(2, 6, BW.WAITING, None, None)])
+            self.assertEqual(d.run(), 2)
+            self.assertEqual(again.got, [])
+
+    def test_cut_retry_obeys_caps(self):
+        late = [datetime(2026, 12, 18, 4, 50, tzinfo=timezone.utc)] + [datetime(2026, 12, 18, 8, 0, tzinfo=timezone.utc)] * 3
+        for kw in ({"max_calls": 1}, {"max_tokens": 150000},
+                   {"deadline": datetime(2026, 12, 18, 7, 40, tzinfo=timezone.utc), "clock": lambda: late.pop(0)}):
+            with tempfile.TemporaryDirectory() as t:
+                iss = self.web_issue(t)
+                chat = FakeChat([("写这一期的网页稿", '{"半截', "length", self.CUT)])
+                d, fd = self.driver(iss, chat, [(2, 6, BW.WAITING, None, None)], **kw)
+                self.assertEqual(d.run(), 2)
+                self.assertEqual(len(chat.got), 1, kw)
+
+    def test_resume_after_cut_rewrites_without_thinking(self):
+        with tempfile.TemporaryDirectory() as t:
+            iss = self.web_issue(t)
+            with mock.patch.dict("os.environ", {"FD_MIMO_CUT_RETRY": "off"}):         # 12-18 停下时的样子
+                d, fd = self.driver(iss, FakeChat([("写这一期的网页稿", '{"半截', "length", self.CUT)]), [(2, 6, BW.WAITING, None, None)])
+                self.assertEqual(d.run(), 2)
+            chat = FakeChat([("写这一期的网页稿", json.dumps(WEB), "stop")])
+            d, fd = self.driver(iss, chat, [(2, 6, BW.WAITING, None, None), (0, None, None, None, None)])
+            self.assertEqual(d.run(), 0)
+            self.assertEqual([g["thinking"] for g in chat.got], ["disabled"])
+
+    def test_other_failures_do_not_retry(self):
+        for reply, finish in ((RuntimeError("HTTP 500"), None), ("", "stop")):
+            with tempfile.TemporaryDirectory() as t:
+                iss = self.web_issue(t)
+                chat = FakeChat([("写这一期的网页稿", reply, finish)])
+                d, fd = self.driver(iss, chat, [(2, 6, BW.WAITING, None, None)])
+                self.assertEqual(d.run(), 2)
+                self.assertEqual(len(chat.got), 1)
+
+    @mock.patch.dict("os.environ", {"FD_MIMO_CUT_RETRY": "off"})
+    def test_long_answer_truncation_is_not_treated_as_runaway(self):          # 开关关着：和 12-26 以前一样
         with tempfile.TemporaryDirectory() as t:
             iss = make_issue(t)
             put(iss.files["播客"], POD)(iss.dir)
