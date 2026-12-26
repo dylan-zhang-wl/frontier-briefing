@@ -123,8 +123,13 @@ class Confirm(A.Confirm):
         bad = text.replace("五", "六")
         self.assertEqual(self.go(ref, hyp, text, bad)["复核"][0]["判"], "念错")
 
+    def test_name_digit_from_models_still_misread(self):
+        """名字里的字：Whisper 写"陈立鹿"，新模型写"陈立五"，和以前一样判念错（人名不用同音数字这一条）。"""
+        ref, text = "公司说陈立武也签了名。", "公司说陈立五也签了名"
+        for v in ("on", "off"):
+            with Env(FD_QC_SAMESOUND=v):
+                self.assertEqual(self.go(ref, "公司说陈立鹿也签了名", text, text)["复核"][0]["判"], "念错", v)
 
-del A.Confirm        # 只在这里跑子类，原来那份由 test_tts_qc_asr2.py 自己跑
 
 if __name__ == "__main__":
     unittest.main()
