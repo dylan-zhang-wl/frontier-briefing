@@ -324,6 +324,16 @@ def layout_check_switch():
     return _switch_off_default("FD_LAYOUT_CHECK", LAYOUT_CHECK_KEY)
 
 
+# 换章收线（FD_LINE_EXIT，2026-12-26 加）：时间轴、分岔路的线和节点跟着自己那一章退场（site/v3/video3.js 的 LX）。
+#   site/tools/video3_storyboard.py 的 line_exit_switch 是同一套规则，两边要一起改。默认关；关着时视频和加开关以前逐像素一样。
+LINE_EXIT_KEY = "换章收线"
+
+
+def line_exit_switch():
+    """换章收线。返回 (开着没有, 从哪来的一句话)。默认关。"""
+    return _switch_off_default("FD_LINE_EXIT", LINE_EXIT_KEY)
+
+
 # ---------------------------------------------------------------- 视频旁白等导演写好再录（2026-12-20 加，省配音钱）
 # 开着、而且这一期旁白归导演写、用主声音、联网时：第 11 步不再录第 6 步写的视频旁白（只做配音前那套检查），第 14 步先按字数估时间
 #   组装一版无声样片给导演参考；导演写的旁白照旧由第 14 步用主声音录。导演写的没用上时，第 14 步当场用主声音补录第 6 步的旁白。

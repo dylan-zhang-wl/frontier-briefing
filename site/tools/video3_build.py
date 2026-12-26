@@ -1020,6 +1020,11 @@ def build(issue, mp3, marks, dur, al, T, titles, narr, sb, cards, facts, pl=None
     if gon:
         data["layoutguard"] = True
         say("  画面防叠压：开（%s）" % gwhy)
+    # 12-26：换章收线（video3.js 读 lineexit，见那边的 LX：时间轴、分岔路的线和节点跟着自己那一章退场）。关着时不写这个键
+    xon, xwhy = SB.line_exit_switch()
+    if xon:
+        data["lineexit"] = True
+        say("  换章收线：开（%s）" % xwhy)
     js = "/* 视频 v3 场景数据 · %s · 由 site/tools/video3_build.py 生成，请勿手改 */\nwindow.FD_VIDEO3 = %s;\n" % (
         issue.name, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
     (out / "data.js").write_text(js, encoding="utf-8")

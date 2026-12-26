@@ -19,7 +19,7 @@ from .common import (DONE, FAILED, SKIPPED, WAITING, PIPE, TOOLS, PROMPTS, PROFI
                      read_json, write_json, rel, fp_file, fp_dir, key_lines, tail, running_scripts, today_utc, hours_ago,
                      gemini_price_out, episode_title, iso, motion_switch, director_switch, narration_switch,
                      zh_wrap_switch, excerpt_photo_switch, video_switch, bare_fix_switch, card_sync_switch,
-                     image_take_switch, layout_guard_switch, layout_check_switch, narration_wait_switch, silent_media, NARR_WAIT,
+                     image_take_switch, layout_guard_switch, layout_check_switch, line_exit_switch, narration_wait_switch, silent_media, NARR_WAIT,
                      report_actual)
 from .ledger import usage_new_spend, chunk_spend_since, mimo_tokens_since
 
@@ -1376,7 +1376,8 @@ class Video(Step):
                 "=卡片数值跟旁白=" + ("开" if card_sync_switch()[0] else ""),
                 "=配图收截图卡=" + ("开" if image_take_switch()[0] else ""),
                 # 11-22：画面防叠压，同样关着记空字符串（往期不重做）。画面叠压检查只量、不改成片，不进指纹
-                "=画面防叠压=" + ("开" if layout_guard_switch()[0] else "")] + video_fp(c, self.key)    # 11-17：视频开关（做法同第 7 步）；11-15 加、同日用户定开：和整词换行同样做法，开着是空字符串（往期不重做）
+                "=画面防叠压=" + ("开" if layout_guard_switch()[0] else ""),
+                "=换章收线=" + ("开" if line_exit_switch()[0] else "")] + video_fp(c, self.key)    # 11-17：视频开关（做法同第 7 步）；11-15 加、同日用户定开：和整词换行同样做法，开着是空字符串（往期不重做）
 
     def shots_plan(self, c):
         on, why = motion_switch()

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .common import (ROOT, PIPE, PY, VENV, CACHE, PLAYWRIGHT, PROFILE, TESTDIR, DEFAULT_LEDGER, SWITCH_FILE, tts_constants, read_json, rel,
                      motion_switch, director_switch, zh_wrap_switch, excerpt_photo_switch, bare_fix_switch, card_sync_switch,
-                     image_take_switch, layout_guard_switch, layout_check_switch)
+                     image_take_switch, layout_guard_switch, layout_check_switch, line_exit_switch)
 from .ledger import Ledger
 
 OK, BAD, WARN = "✓ 好了", "✗ 缺了", "! 提醒"
@@ -272,6 +272,9 @@ class Doctor:
         gon, gwhy = layout_guard_switch()      # 11-22 加：画面防叠压（默认关）
         self.add(OK, "画面防叠压（开关）", "%s（%s）%s" % ("开" if gon else "关", gwhy,
                                               "：分岔对照同侧小卡按前一张带不带图让开，压图对比卡放不下时收紧" if gon else "：小卡、对比卡按原来的位置和字号"))
+        xon, xwhy = line_exit_switch()         # 12-26 加：换章收线（默认关）
+        self.add(OK, "换章收线（开关）", "%s（%s）%s" % ("开" if xon else "关", xwhy,
+                                              "：时间轴、分岔路的线和节点跟着自己那一章退场" if xon else "：章末以后线和节点留在地图上"))
         kon, kwhy = layout_check_switch()      # 11-22 加：画面叠压检查（默认关；只提醒，不挡）
         self.add(OK, "画面叠压检查（开关）", "%s（%s）%s" % ("开" if kon else "关", kwhy,
                                                "：第 14 步成片后量卡片外框，叠压写进提醒和 logs/视频_叠压检查.json" if kon else "：第 14 步不量"))
