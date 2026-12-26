@@ -192,8 +192,11 @@ export PYTHONDONTWRITEBYTECODE=1                                # 仓库在 iClo
 PY=~/.venvs/frontier-daily/bin/python
 $PY -m unittest pipeline/test_fd_motion.py                     # pipeline/ 下还有 test_lexicon_check、test_spoken_numbers 等
 $PY -m unittest pipeline/test_tts_qc_numbers.py pipeline/test_tts_qc_asr2.py   # 对稿数字整数比对、第二个听写模型复核（假的听写进程，不载模型）
+$PY -m unittest pipeline/test_tts_qc_noise.py pipeline/test_tts_qc_magnitude.py pipeline/test_tts_pick_facts.py pipeline/test_sentence_patch.py   # 去掉转写幻觉句、量级存疑、挑条先比事实错、只重录念错的句子（假引擎、假听写）
+$PY -m unittest pipeline/test_fd_step14_backup.py pipeline/test_fd_narration_wait.py   # 第 14 步改走备用声音、视频旁白等导演再录（假的）
 $PY -m unittest pipeline/test_fd_voice_reserve.py              # 剩的钱够录一整期才用 Gemini，不够整期换备用（假账本）
 $PY -m unittest pipeline/test_dialog_time.py                    # 备用声音重录看时间（假引擎、假时钟；要 ffmpeg，约两分钟）
+$PY site/tools/test_make_issue_briefs.py                       # 要配的网页图没写画面描述就算要改
 $PY site/tools/test_video3_director.py                          # site/tools/ 下 test_*.py 同理
 python3 -m unittest discover -s cloud/release/tests -v          # 放行、邮件、耳听点选结果存回私有仓库
 python3 -m unittest discover -s cloud/deploy/tests -v           # 上线包、往期存档
