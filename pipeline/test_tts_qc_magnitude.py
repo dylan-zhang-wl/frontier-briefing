@@ -162,6 +162,35 @@ class Confirm(unittest.TestCase):
         self.assertEqual((got["量级存疑（请你耳听）"][0]["原稿"], got["量级存疑（请你耳听）"][0]["SenseVoice"]),
                          ("近亿元", "千亿"))
 
+    def test_pick_counts_confirmed_only(self):
+        """挑条（tts.fact_issues、pick_take，12-26 接上）：复核判念错的量级算一处事实错，哪怕那条音高近一点也不选它；
+        判转写听错、没复核的不算；FD_QC_PICK_FACTS=off 或 FD_QC_MAGNITUDE=off 时和接上以前一样按音高挑。"""
+        import tts
+        bad = self.run_one("这家公司去年营收近千亿元今年还在亏损")
+        misheard = self.run_one_again("这家公司去年营收近亿元今年还在亏损")
+        with Env(FD_QC_ASR2="off"):
+            unchecked = Q.check(REF_1211, HYP_1211)
+        good = Q.check(REF_1211, REF_1211)
+        self.assertEqual([tts.fact_issues(x) for x in (bad, misheard, unchecked, good)], [1, 0, 0, 0])
+
+        def pick(first):
+            return tts.pick_take([{"take": n, "qc": q, "音高": {"偏差半音": d, "超出": False}} for n, q, d in
+                                  ((1, first, 0.1), (2, good, 1.2))])["take"]
+        with Env(FD_QC_PICK_FACTS=None):
+            self.assertEqual([pick(x) for x in (bad, misheard, unchecked)], [2, 1, 1])
+        with Env(FD_QC_PICK_FACTS="off"):
+            self.assertEqual(pick(bad), 1)
+        with Env(FD_QC_PICK_FACTS=None, FD_QC_MAGNITUDE="off"):
+            self.assertEqual(pick(Q.check(REF_1211, HYP_1211)), 1)
+
+    def run_one_again(self, heard):
+        """换一份音频再听一遍（同一份音频、同一段时间会读缓存、假进程也只读一次对照表）。"""
+        Q._ASR2_ONE.close()
+        Q._ASR2_ONE = Q._ASR2()
+        self.audio = self.audio.with_name("audio2.wav")
+        self.audio.write_bytes(b"RIFF2")
+        return self.run_one(heard)
+
     def test_yi_vs_one_by_character(self):
         """12-10"超亿元"：亿和一拼音一样，按字比才分得出。"""
         r = Q.check(REF_1210, HYP_1210)

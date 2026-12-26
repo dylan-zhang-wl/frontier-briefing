@@ -131,6 +131,30 @@ class Series(Base):
         tail = len(b) - e - n
         np.testing.assert_array_equal(a[-tail:], b[-tail:])                      # 后面的也没动
 
+    def noisy(self, raw, wdir=None):
+        return self.transcribe(raw, wdir) + "优优独播剧场——YoYo Television Series Exclusive"
+
+    def test_noise_does_not_hide_the_wrong_sentence(self):
+        """和"去掉转写幻觉句"（FD_QC_NOISE）合在一起：片尾冒出来的幻觉句不挡补句子，也不会被当成念错的句子。"""
+        with mock.patch.object(Q, "transcribe", self.noisy):
+            _, best, _ = self.run_series(bad_first)
+            self.assertEqual(self.e.texts, [TEXT, "这家公司花了五千五百元买芯片。"])
+            self.assertEqual(best["句子补录"]["换了"][0]["句"], [2, 2])
+            self.assertTrue(best["qc"]["去掉幻觉句"])
+
+    def test_noise_alone_no_retake(self):
+        with mock.patch.object(Q, "transcribe", self.noisy):
+            self.run_series()
+        self.assertEqual(self.e.texts, [TEXT])
+
+    def test_patched_take_wins_with_pick_facts(self):
+        """和"挑条先比事实错"（FD_QC_PICK_FACTS）合在一起：开着关着都选补好的那一条。"""
+        takes, best, _ = self.run_series(bad_first)
+        for v in ("on", "off"):
+            with mock.patch.dict(os.environ, {"FD_QC_PICK_FACTS": v}):
+                self.assertIs(tts.pick_take(takes), best)
+        self.assertEqual([tts.fact_issues(x["qc"]) for x in takes], [1, 0])
+
     def test_off_is_whole_retake(self):
         for env in ({"FD_SENTENCE_PATCH": "off"},):
             takes, best, _ = self.run_series(bad_first, env=env)
