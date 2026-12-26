@@ -33,6 +33,10 @@ page 对象里给出（格式见 pipeline/prompts/写稿_网页.md 的《page �
       --lenient 时去掉那一项并提醒。
     * 其余对不上的（预告某条的出处、对照里不在稿件中的条目、缺图、没写的图表）一律去掉那一项并提醒，页面照常。
 预告看板按 date_iso / sort_date 排先后，最多 5 条；缺图的条目在页面上自动换成主题色的抽象封面。
+
+画面描述（2026-12-08 加，只在第 7 步、第 9 步改后复查的预检里查，见 check_briefs）：要配图的每一张（日卡 card、今日一词 term、
+头条、要闻、周末深度那一条），page.images 里都要有 brief_en，没有就算要改。云端画网页图（cloud/web_images.py）只照它画，
+没有就一张不画、退回程序封面：11-29 周日 card、D1 都没写，第 7 步照样过了。第 13、15 步组装不查，缺图照旧用封面。
 """
 import argparse
 import importlib.util
@@ -62,6 +66,10 @@ IMG_EXT = (".png", ".jpg", ".jpeg", ".webp")
 FIELDS = ("text_zh", "text_en", "quote", "value", "unit", "meaning_zh", "meaning_en", "compare_zh")   # 与 build_v3.ref() 相同
 
 WARN, ERR = [], []
+NO_BRIEF = []            # 缺画面描述的图（check_briefs），和数字核对不上的 ERR 分开数，免得说成"可能是编造的"
+PRECHECK_MARK = "预检"    # 第 7 步（logs/网页配置_预检.py）、备用写稿（logs/备用写稿_网页预检.py）的 --out 文件名都带这两个字
+BRIEF_SINCE = date(2026, 11, 2)      # 这天起网页稿才写 brief_en；10-31、11-01（冻结样期）没有这一栏，不查
+BACKUP_MARKS = ("备用写稿.json", "logs/备用写稿_记录.json")      # MiMo 备用写稿那天期目录里有的文件（cloud/backup_writer.py）
 
 
 def warn(msg):
@@ -483,6 +491,41 @@ def make_images(page, issue, img_dir, web, stories, ck):
     return out
 
 
+def wanted_images(web):
+    """网页要配哪几张图（小写 id）。和 cloud/web_images.py 的 wanted、fd 第 10 步 Images.wanted 的网页部分同一条规矩，要改一起改。"""
+    want = ["card"]
+    for s in web.get("sections") or []:
+        if s.get("kind") == "term":
+            want.append("term")
+        elif s.get("kind") in ("headline", "brief", "deep"):
+            want += [str(it.get("id")).lower() for it in s.get("items") or [] if it.get("id")]
+    return list(dict.fromkeys(want))
+
+
+def check_briefs(page, issue, img_dir, web, day, lenient):
+    """要配图、却没写画面描述 brief_en 的：报错，让写稿那一步当场补上（2026-12-08 加，来历见文件头）。
+    可以没有的：06_配图 里已经有这张图（不用再画）；11-02 以前的旧期。
+    只提醒、不拦的：MiMo 备用写稿那天（交回改的轮数有限，为配图停下就整期不出了）、--lenient。"""
+    if day < BRIEF_SINCE:
+        return
+    folder = os.path.join(issue, img_dir)
+    have = {os.path.splitext(f)[0].lower() for f in (os.listdir(folder) if os.path.isdir(folder) else [])
+            if os.path.splitext(f)[1].lower() in IMG_EXT}
+    imgs = {str(k).lower(): v for k, v in (page.get("images") or {}).items() if isinstance(v, dict)}
+    soft = lenient or any(os.path.exists(os.path.join(issue, f)) for f in BACKUP_MARKS)
+    for k in wanted_images(web):
+        if k in have or str((imgs.get(k) or {}).get("brief_en") or "").strip():
+            continue
+        # "找不到"三个字不能去掉：fd 第 7 步的 web_must 按它把这一行摘给写稿那一步
+        msg = "配图 %s 找不到画面描述：在 page.images 的 %s 里补 brief_en（一句英文，写这张图画什么，写法见《写稿_网页.md》images 一条）；没有它这张图画不出来，只能用程序封面" % (
+            k, k if k in ("card", "term") else k.upper())
+        if soft:
+            warn(msg)
+        else:
+            NO_BRIEF.append(k)
+            print("错误：" + msg)
+
+
 # ---------------------------------------------------------------- 周末（11-01 晚）：哪一版、深度那一条的新字段
 LAYER_RE = re.compile(r"^[\s​⁠]*【([^】]{1,30})】")
 
@@ -654,6 +697,8 @@ def main():
     watch = make_watch(page, ck, stories, day)
     pairs = make_pairs(page, sel, stories, charts)
     images = make_images(page, issue, a.images, web, stories, ck)
+    if a.out and PRECHECK_MARK in os.path.basename(a.out):
+        check_briefs(page, issue, a.images, web, day, a.lenient)
     tl = page.get("term_like") or {}
     podcast = a.podcast or find_podcast(issue)
     if not podcast:
@@ -661,6 +706,9 @@ def main():
 
     if ERR:
         print("\n有 %d 处数字核对不上（可能是编造的），没有写配置。改好网页稿再跑；或者加 --lenient 去掉这些项。" % len(ERR))
+    if NO_BRIEF:
+        print("\n有 %d 张要配的图没写画面描述（%s），没有写配置。在网页稿 page.images 里补上 brief_en 再跑。" % (len(NO_BRIEF), "、".join(NO_BRIEF)))
+    if ERR or NO_BRIEF:
         sys.exit(1)
 
     out = os.path.abspath(a.out) if a.out else os.path.join(HERE, "v3_issues", a.day + ".py")
