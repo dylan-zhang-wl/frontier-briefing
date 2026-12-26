@@ -900,7 +900,7 @@ def para_scores(text, cand):
     return [len(B & grams(p["text"])) for p in cand]
 
 
-# 12-08 加（周六维护 12-05，三处"听这一段"跳错，各一个环境变量，①②默认开、③默认关；关着和改之前逐字相同）：
+# 12-08 加（周六维护 12-05，两处"听这一段"跳错，各一个环境变量，默认开；关着和改之前逐字相同）：
 #   ① FD_LISTEN_SAME_EVENT：同一个事件号在网页上有两条（正条和"今日一词"）时，往前找开讲段（run_start）把另一条当成了
 #      "别的新闻"，停在这件事的第二段（12-02 E009 晚约 13 秒）。现在同一个事件号的几条算自己人：字对合在一起算，不当对手；
 #      但这一条自己也得至少有一处相同（11-02 E034 前面那句过渡只和"今日一词"碰巧相同，不往前走）；
@@ -908,17 +908,12 @@ def para_scores(text, cand):
 #   ② FD_LISTEN_MAIN：网页放在快讯、播客在要闻里讲的一条，本栏里别家新闻的一段靠"据某媒体援引知情人士"这类套话
 #      也过了六成的门槛，就留在了本栏（12-03 E013 跳到 E014）。现在本栏够分的几段全都更像别的条目、
 #      整集主讲它的那一段在别的章、比别的条目都更像它，就跳主讲段（strays）。
-#   ③ FD_LISTEN_VOICE：周末深度／深谈原来跳这一章的开头，混音记的章开头是桥段音乐的开头（12-06 D1 早 5.8 秒）。
-#      现在跳这一章第一段人声前 DEEP_LEAD 秒，不早于章开头。播放器里点章节仍从音乐开始；
-#      首屏"听深谈"、各层"听这一层"是 app.js 按章节时刻跳的（deepSpan、layerChapter），不读 listen，也仍从章开头放。
-#      所以先默认关，写 on 才生效：只改 listen 的话，第 16 步转写核对查的是新跳点，页面按钮却没变；等 app.js 一起改了再开。
 # ①②都建立在 FD_LISTEN_SCORE 的打分上，那个关着时这两处也不起作用。
 def _env_on(name, default="on"):
     return (os.environ.get(name) or default).strip().lower() not in ("off", "0", "false", "no", "关")
 
 
-LISTEN_SAME_EVENT, LISTEN_MAIN, LISTEN_VOICE = _env_on("FD_LISTEN_SAME_EVENT"), _env_on("FD_LISTEN_MAIN"), _env_on("FD_LISTEN_VOICE", "off")
-DEEP_LEAD = 0.5
+LISTEN_SAME_EVENT, LISTEN_MAIN = _env_on("FD_LISTEN_SAME_EVENT"), _env_on("FD_LISTEN_MAIN")
 ITEM_EV = {}                # 每条打分用的文字 → 事件号；和 ITEM_TEXT 一起填
 LISTEN_STRAY = []           # 这一期本栏没讲、改跳主讲段的：[(打分用的文字, 本栏里最像的那一段, 主讲段)]
 
@@ -946,19 +941,51 @@ def strays(text, cand, sc, best):
     return all(x < rival(text, grams(p["text"])) for p, x in zip(cand, sc) if x >= max(4, top_ * 0.6))
 
 
+# 12-26 加（周六维护）：往前找开讲段时，跨过中间一段"和哪条都不沾"的弱段。12-21 E057（纳德拉）四段和网页标题＋摘要的相同处数是
+# 4、2、14、9，12-23 E045（谷歌 DeepMind）三段是 15、2、30：开讲那一段本来够格，中间隔着的一段只讲细节、不提名字，只有 2 处，
+# run_start 走到它就停，晚了约 27 秒。现在中间恰好隔一段、那一段没有在讲别的条目、再前一段又明明白白在讲这一条，就跨过去。
+# 一次只跨一段；只管单人稿（对谈里短回应多，照旧宁可晚一句）。环境变量 FD_LISTEN_GAP=off 关掉，和改之前逐字相同；FD_LISTEN_SCORE 关着时也不起作用。
+LISTEN_GAP = (os.environ.get("FD_LISTEN_GAP") or "on").strip().lower() not in ("off", "0", "false", "no", "关")
+GAP_OTHER = 4               # 中间那一段和别的条目（网页上的全部中文）有这么多处相同、又比和这一条多，就算在讲别的条目，不跨
+
+
+def gap_before(i, text, mine, own=None):
+    """PARAS[i-1] 不够格算这一条时，能不能跨过它、从 PARAS[i-2] 听。mine：这一条的字对；own：哪几条不算"别的条目"（不给就只有自己）。"""
+    if not LISTEN_GAP or i < 2 or PARAS[i - 2]["ch"] != PARAS[i]["ch"] or PARA_SRC.get(id(PARAS[i]), ({},))[0].get("_对谈轮"):
+        return False
+    own = own or {text}
+
+    def near(p):                # (和这一条, 和别的条目最多) 各几处相同：先只看标题＋摘要，再看网页上的全部中文
+        G = grams(p["text"])
+        rest = [k for k in ITEM_TEXT if k not in own]
+        full = max([len(grams(ITEM_TEXT[k]) & G) for k in own if k in ITEM_TEXT] or [0])
+        return (len(mine & G), max([len(grams(k) & G) for k in rest] or [0]),
+                full, max([len(grams(ITEM_TEXT[k]) & G) for k in rest] or [0]))
+    _, x, f, fx = near(PARAS[i - 1])
+    if x >= WALK_MIN or (fx >= GAP_OTHER and fx > f):
+        return False
+    o, x, f, fx = near(PARAS[i - 2])
+    return o >= WALK_MIN and o > x and f > fx and bool(grams(text) & grams(PARAS[i - 2]["text"]))
+
+
 def run_start(p, text, kind=None):
     """p 是按分数找到的那一段。往前看同一章里紧挨着的段，还在讲这一条的（至少 WALK_MIN 处相同、比别的条目都像）
-    一并算上，返回最前面那一段。同一个事件号的几条合在一起算，这一条自己也得沾边（kin，12-08 加）。FD_LISTEN_SCORE=off 时原样返回 p。"""
+    一并算上，返回最前面那一段。同一个事件号的几条合在一起算，这一条自己也得沾边（kin，12-08 加）；
+    中间隔着一段和哪条都不沾的，跨过去（gap_before，12-26 加）。FD_LISTEN_SCORE=off 时原样返回 p。"""
     if not LISTEN_SCORE:
         return p
     i = next(i for i, x in enumerate(PARAS) if x is p)
     own = kin(text) if kind != "term" or has_key(p["ch"], KIND_CH["term"]) else {text}
     mine = set().union(*(grams(k) for k in own))
+    crossed = False
     while i > 0 and PARAS[i - 1]["ch"] == p["ch"]:
         G = grams(PARAS[i - 1]["text"])
         o = len(mine & G)
         if o < WALK_MIN or o <= rival(text, G, own) or not grams(text) & G:
-            break
+            if crossed or not gap_before(i, text, mine, own):
+                break
+            crossed = True
+            i -= 1
         i -= 1
     if PARAS[i] is not p:
         LISTEN_WALK.append((text, p, PARAS[i]))
@@ -1005,6 +1032,14 @@ def head_chapter(text, own, nth):
     return c
 
 
+# 12-26 开（12-05 写好、当时因为 app.js 没跟着改而默认关）：周末深度／深谈原来跳第一层那一章的开头，混音记的章开头是桥段音乐的开头
+# （12-20 D1 跳 277.83 秒，283.63 秒才开口；12-06、12-13 也是）。现在跳这一章第一段人声前 DEEP_LEAD 秒，不早于章开头；
+# 首屏"听深度／听深谈"和第一层"听这一层"也用这个时刻（site/v3/app.js 的 layerChapter）。播放器里点章节仍从音乐开始。
+# 环境变量 FD_LISTEN_VOICE=off 关掉，和改之前逐字相同。
+LISTEN_VOICE = (os.environ.get("FD_LISTEN_VOICE") or "on").strip().lower() not in ("off", "0", "false", "no", "关")
+DEEP_LEAD = 0.5
+
+
 def listen_at(kind, text, nth=None):
     """“听这一段”跳到哪一秒。有自己章节的栏目（热点、要闻、快讯、一词、预告）在本章里按文字找；
     没有自己章节的（国内外对照的条目：在对谈里可能夹在热点或快讯里讲）在整集的逐轮（逐段）文字里找最像的那一轮。
@@ -1012,7 +1047,8 @@ def listen_at(kind, text, nth=None):
     （本章最高分不到 4，或不到整集最高分的六成，与 listen_check 的判据相同），就跳到整集里主讲它的那一段，
     不再退回本章开头。热点跳章开头，跳哪一章见 head_chapter（11-15 改）。
     11-16 改：按分数找到那一段以后，往前找这一条开讲的那一段（run_start）；打分数字统一写法、英文按词（grams）。
-    12-08 改：本栏够分的几段其实都在讲别的条目时，也跳主讲段（strays）；周末深度／深谈跳第一段人声前，不跳桥段音乐开头。"""
+    12-08 改：本栏够分的几段其实都在讲别的条目时，也跳主讲段（strays）。
+    12-26 改：往前找时跨过中间一段弱段（gap_before）；周末深度／深谈跳第一段人声前，不跳桥段音乐开头。"""
     if not HAS_POD:
         return None
     keys = KIND_CH.get(kind, ())

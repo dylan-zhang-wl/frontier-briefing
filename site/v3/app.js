@@ -631,7 +631,7 @@
   /* 周末的首屏卡（11-01 晚定，代替"今日三件事"）：
    *   周六"今日深度"：深度题的大标题、一句话（摘要）、"听深度"，下面列两三条快讯标题（点了跳到那条快讯）；
    *   周日"本周深谈"：大标题、核心问题、一句话结论、"听深谈"。
-   * "听深度／听深谈"从第一层那一章开头放，旁边写这一题在播客里大约几分钟；有视频时另有"看 N 秒"（视频只讲这一题）。 */
+   * "听深度／听深谈"从第一层那一章的人声开口前放，旁边写这一题在播客里大约几分钟；有视频时另有"看 N 秒"（视频只讲这一题）。 */
   function secCardWeekend(ed) {
     var c = ISSUE.card || {}, d = ISSUE.date, st = deepStory(), sun = ed === 'sun';
     var vid = ISSUE.media && ISSUE.media.video, secs = Math.round(vid && vid.duration || 0), sp = deepSpan(st);
@@ -848,6 +848,14 @@
     if (ISSUE.flash_chart) used[ISSUE.flash_chart] = 1;
     return Object.keys(ISSUE.charts || {}).filter(function (c) { return !used[c] && CH(c); });
   }
+  // 一层在播客里从第几秒听：那一章的开头。组装脚本给这一题定的“听这一段”（listen）落在这一章里时用它：第一层前面有一段
+  // 桥段音乐，listen 定在人声开口前 0.5 秒（build_v3.py 的 FD_LISTEN_VOICE，12-26）；关着时 listen 就是章开头，和原来一样。
+  function layerListen(key) {
+    var at = layerChapter(key), st = deepStory(), tm = st && st.listen;
+    if (at == null || tm == null || tm <= at) return at;
+    var next = ISSUE.media.podcast.chapters.filter(function (c) { return c.start > at; })[0];
+    return !next || tm < next.start ? tm : at;
+  }
   function layerChapter(key) {
     var pod = ISSUE.media && ISSUE.media.podcast;
     if (!pod || !key) return null;
@@ -858,13 +866,14 @@
     var c = CH(cid);
     return '<div class="cpanel dl-chart"><div class="cp-h"><b class="ct">' + esc(pick(c, 'title')) + '</b></div>' + chartBody(cid) + '</div>';
   }
-  // 这一题在播客里从哪一秒开始（第一层那一章；没有就用组装脚本算的“听这一段”）、到结尾大约几分钟
+  // 这一题在播客里从哪一秒开始（第一层那一章的人声开口前；没有就用组装脚本算的“听这一段”）、到结尾大约几分钟
   function deepSpan(st) {
     var LZ = deepLayers(st.body_zh), pod = ISSUE.media && ISSUE.media.podcast, chs = (pod && pod.chapters) || [];
     var first = LZ.length ? layerChapter(LZ[0].key) : null;
     if (first == null && st.listen != null && pod) first = st.listen;
     var last = chs.filter(function (c) { return /^(结尾|Outro)/.test(zw(c.title_zh || '')); })[0];
-    return { at: first, mins: first != null && last ? Math.max(1, Math.round((last.start - first) / 60)) : 0 };
+    var at = LZ.length ? layerListen(LZ[0].key) : null;       // 分钟数仍从章开头算
+    return { at: at != null ? at : first, mins: first != null && last ? Math.max(1, Math.round((last.start - first) / 60)) : 0 };
   }
   /* 名词解释（11-01 晚定，代替周末的“今日一词”）：深度／深谈那一块最后一个折叠框，收这一期出现的 3–5 个术语。
    * 平时收着，标题行列出收了哪几个词；点开是“词 · 英文／中文 · 解释”，写了 layer 的注明出自第几层（点了跳过去）。截图模式下展开。 */
@@ -923,7 +932,7 @@
     }).join('') + (gl ? '<li class="gl-nav"><button type="button" data-act="glgo" aria-controls="glin"><span class="n" aria-hidden="true">' + ICON.plus + '</span><span class="k">' + esc(t('sec_glossary')) + '</span></button></li>' : '') +
       '</ol></nav>';
     var layers = L.map(function (x, i) {
-      var zkey = (LZ[i] || {}).key, at = layerChapter(zkey);
+      var zkey = (LZ[i] || {}).key, at = layerListen(zkey);
       var cs = charts.filter(function (c) { return !placed[c] && zw(CH(c).layer) === zkey; });
       cs.forEach(function (c) { placed[c] = 1; });
       var ln = nums.filter(function (n, j) { return target[j] === i; }).slice(0, lnMax);
@@ -937,7 +946,7 @@
     var hero = sun ? '' : '<div class="dl-hero glass rv">' + figure(st.image, 'dl-fig', false, '(max-width: 900px) 100vw, 560px', 'deep-' + st.id) +
       '<div class="dl-hd"><p class="kick">' + kick(st) + spectrum(st.coverage) + '</p><h3 class="sl-title">' + esc(pick(st, 'title')) + '</h3>' +
       (pick(st, 'summary') ? '<p class="dek">' + rich(pick(st, 'summary')) + '</p>' : '') + numbersGrid(heroNums) +
-      actions(st) + '</div></div>';   // "听这一段"由组装脚本定在第一层那一章开头（build_v3.py 的 listen_at）
+      actions(st) + '</div></div>';   // "听这一段"由组装脚本定在第一层那一章的人声开口前（build_v3.py 的 listen_at）
     return '<section class="sec" id="sec-deep">' + head(key, note) + hero +
       '<div class="dl-main' + (sun ? ' no-hero' : '') + '">' + nav + '<div class="dl-list">' + layers + rest +
       '<div class="dl-foot">' + whyBox(st) + deepSrcLine(st) + '</div>' + gl + '</div></div></section>';
