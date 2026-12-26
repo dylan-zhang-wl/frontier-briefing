@@ -1,9 +1,10 @@
 """本期报告：<期目录>/00_调度报告.md。开头先说这一期全不全（少了什么、要你做什么），再列每一步、提醒和花费。"""
 from pathlib import Path
 
-from .common import DONE, FAILED, SKIPPED, WAITING, TODO, RUNNING, stamp, rel, read_json, write_text, NO_PODCAST
+from .common import DONE, FAILED, SKIPPED, WAITING, TODO, RUNNING, stamp, rel, read_json, write_text, NO_PODCAST, \
+    report_actual
 from .selfcheck import video_off, VIDEO_OFF_LINE
-from .steps import STEPS
+from .steps import STEPS, DIRECTOR_DIR, IMG_EXT
 
 
 def missing(c):
@@ -22,16 +23,43 @@ def missing(c):
             out.append("视频（%s）" % (st["video"].get("说明") or "视频旁白没配成"))
     if st["mix"].get("状态") == FAILED:
         out.append("播客的声音包（混音没成，网页挂的是不带音乐的人声版）")
+    out += missing_images(c, st)
+    if st["accept"].get("状态") == FAILED:
+        out.append("验收没过（%s）——不要发布" % "；".join((st["accept"].get("提醒") or [])[:3]))
+    return out
+
+
+def missing_images(c, st):
+    """缺图清单（第 10 步跳过时才列）。只供报告用：fd_state.json 里第 10 步记的"缺网页配图、缺视频配图"不改，放行判定读的是那一份。"""
+    out = []
     im = st["images"]
     if im.get("状态") == SKIPPED:
-        ex = im.get("附加") or {}
+        ex = images_now(c, st, im.get("附加") or {}) if report_actual() else im.get("附加") or {}
         if ex.get("缺网页配图"):
             out.append("网页配图 %s（用程序画的主题色封面代替）" % "、".join(ex["缺网页配图"]))
         if ex.get("缺视频配图"):
             out.append("视频配图 %s（那几块不带图）" % "、".join(ex["缺视频配图"]))
-    if st["accept"].get("状态") == FAILED:
-        out.append("验收没过（%s）——不要发布" % "；".join((st["accept"].get("提醒") or [])[:3]))
     return out
+
+
+def images_now(c, st, ex):
+    """第 10 步记的缺图，按现在的实际情况再对一遍（12-26 加）：12-24 第 10 步缺 5 张视频图，导演后来画了 20 张，报告还写缺那 5 张。
+    网页图：只留现在 06_配图/ 里还没有的。视频图：用了导演版，就看导演终版分镜要的图，不看第 6 步分镜的；没用导演版，照第 10 步记的
+    那几张。已有的图＝06_配图/视频/ 里的，加上第 14 步记的导演新画的。终版分镜读不到就退回第 10 步记的那几张。"""
+    def have(sub):
+        d = c.p(sub)
+        return {f.stem for f in d.glob("*") if f.suffix.lower() in IMG_EXT} if d.is_dir() else set()
+    web = {x.lower() for x in have("06_配图")}
+    want = ex.get("缺视频配图") or []
+    vid = have("06_配图/视频")
+    dr = (st["video"].get("附加") or {}).get("视频导演")
+    if isinstance(dr, dict) and dr.get("结果") == "用导演版":
+        vid |= set(dr.get("新画的图") or [])
+        sb = read_json(c.p(DIRECTOR_DIR + "/终版_视频v3_分镜.json"), None)
+        if isinstance(sb, dict):
+            want = [r["id"] for r in sb.get("image_requests") or [] if isinstance(r, dict) and r.get("id") and not r.get("commons")]
+    return {"缺网页配图": [x for x in ex.get("缺网页配图") or [] if str(x).lower() not in web],
+            "缺视频配图": [x for x in want if x not in vid]}
 
 
 def backup_used(c, st):
@@ -96,7 +124,10 @@ def write(c, outcome, first, last):
         L.append("- 这次只跑到第 %d 步（--until）。" % last)
     voff = video_off(st)                  # 视频开关关着（2026-11-17 加）
     if miss:
-        L.append("- **这一期是保底的'数据版'，少了**：")
+        # 12-26：只缺配图不是"数据版"（数据版＝播客或视频没成，和放行判定第 3 条同一个意思）
+        only_img = report_actual() and miss == missing_images(c, st)
+        whole = "，%s都有" % ("网页、播客" if voff else "网页、播客、视频") if done_all else ""
+        L.append("- **这一期只缺配图%s**，缺的是：" % whole if only_img else "- **这一期是保底的'数据版'，少了**：")
         L += ["  - " + m for m in miss]
     elif not stop and not outcome.get("原因") and last == STEPS[-1].no:
         L.append("- **这一期齐了**：网页、播客、视频都有，各项检查都过了。" if not voff else

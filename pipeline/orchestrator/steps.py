@@ -19,7 +19,8 @@ from .common import (DONE, FAILED, SKIPPED, WAITING, PIPE, TOOLS, PROMPTS, PROFI
                      read_json, write_json, rel, fp_file, fp_dir, key_lines, tail, running_scripts, today_utc, hours_ago,
                      gemini_price_out, episode_title, iso, motion_switch, director_switch, narration_switch,
                      zh_wrap_switch, excerpt_photo_switch, video_switch, bare_fix_switch, card_sync_switch,
-                     image_take_switch, layout_guard_switch, layout_check_switch, narration_wait_switch, silent_media, NARR_WAIT)
+                     image_take_switch, layout_guard_switch, layout_check_switch, narration_wait_switch, silent_media, NARR_WAIT,
+                     report_actual)
 from .ledger import usage_new_spend, chunk_spend_since, mimo_tokens_since
 
 IMG_EXT = (".png", ".jpg", ".jpeg", ".webp")
@@ -1736,9 +1737,23 @@ class Video(Step):
         kmsg, kwarns, kextra = self.overlap(c)           # 11-22：画面叠压检查（开关关着时什么都不做）
         warns += kwarns
         sextra = dict(sextra, **kextra)
-        m = re.search(r"对齐中位误差 ([\d.]+) 秒", out)
-        return R(DONE, "%.1f 秒，%d 章%s%s%s%s" % (dur, len(media.get("chapters") or []), "，对齐中位误差 %s 秒" % m.group(1) if m else "",
+        med = align_median(media, out)
+        return R(DONE, "%.1f 秒，%d 章%s%s%s%s" % (dur, len(media.get("chapters") or []), "，对齐中位误差 %s 秒" % med if med else "",
                                                   "；" + smsg if smsg else "", "；" + dmsg if dmsg else "", "；" + kmsg if kmsg else ""), warns, sextra)
+
+
+def align_median(media, out):
+    """第 14 步说明里的"对齐中位误差"（12-26 改）：从最后用上的成片 video3_media.json 的 sync.median_abs_err 取；成片里没有，再取
+    组装输出里最后一处有数的。原来取组装输出的第一处：12-21 起先出无声样片（那行写 None），导演那一段的输出又不在 out 里，
+    这个数就不见了；12-20 以前写的是老路那一版的数，不是成片的。环境变量 FD_REPORT_ACTUAL=off 照原来的取法。"""
+    if not report_actual():
+        m = re.search(r"对齐中位误差 ([\d.]+) 秒", out or "")
+        return m.group(1) if m else ""
+    v = (media.get("sync") or {}).get("median_abs_err") if isinstance(media.get("sync"), dict) else None
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(v)
+    got = re.findall(r"对齐中位误差 ([\d.]+) 秒", out or "")
+    return got[-1] if got else ""
 
 
 # ================================================================ 15 网页带视频再组装
