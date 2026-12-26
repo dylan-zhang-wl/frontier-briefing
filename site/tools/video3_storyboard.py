@@ -296,6 +296,17 @@ def layout_guard_switch():
     return _switch("FD_LAYOUT_GUARD", LAYOUT_GUARD_KEY)
 
 
+# 12-26 加（12-23、12-24 审片：上一章时间轴、分岔路的线和节点留在下一章和片尾画面上）：换章收线。做法同上，默认关；
+# pipeline/orchestrator/common.py 的 line_exit_switch 是同一套规则，两边要一起改。
+# 开着时组装数据只多写 lineexit: true（video3_build），播放器 site/v3/video3.js 的 LX 读它；关着不写，视频和加开关以前逐像素一样。
+LINE_EXIT_KEY = "换章收线"
+
+
+def line_exit_switch():
+    """换章收线（video3_build 用它决定写不写 lineexit）。返回 (开着没有, 从哪来的一句话)。默认关。"""
+    return _switch("FD_LINE_EXIT", LINE_EXIT_KEY)
+
+
 # 视频导演开关（2026-11-08 晚加；pipeline/orchestrator/common.py 的 director_switch 是同一套规则，两边要一起改）：
 # 先看环境变量 FD_DIRECTOR，再看 fd_开关.json 的"视频导演"；都没有或读不出来按"开"。
 # 组装这边只用它决定 11-08 的渲染修复（fix1108：封面图、对比卡长数值、卡片及时收起、柱子、时间轴小图与小字、对比卡压图不出画、

@@ -41,6 +41,11 @@
   //      才逐级加 .lgt1–.lgt4（间距、大数字、条收紧），收到内容放进内容区（底注离卡片下沿留出内边距）为止（lgFit）；
   //      放得下的卡一个类都不加（11-17 至 11-20 那五张）。竖屏卡片高度本来就随内容走，不动。
   var LG = false, LG_GAP_IMG = 18.5, LG_LV = ['lgt1', 'lgt2', 'lgt3', 'lgt4'];
+  // 12-26（换章收线，fd_开关.json"换章收线"）：时间轴的轨道、圆点、立柱、"等了多久"那道弧线，分岔路的三段路和路口光点，从这一章
+  // 结束那一刻起 LX_DUR 秒内一起退场。原来章末轨道只淡到 0.35，其余一直留在地图上，镜头飞到下一片、片尾俯瞰全图时又被拍进来
+  // （12-23 第 52–66 秒的黑弧线、12-24 第 109.5–115.5 秒的粗红线和粉球、两期片尾）。章末以前一点不变。
+  // 只在组装数据写了 lineexit 时起作用；没写时和改之前逐像素一样。
+  var LX = false, LX_DUR = 0.8;
   var clamp = function (v, a, b) { return Math.min(b, Math.max(a, v)); };
   var sat = function (u) { return clamp(u, 0, 1); };
   var lerp = function (a, b, u) { return a + (b - a) * u; };
@@ -1353,6 +1358,8 @@
    *     按"下一个模板开始后 0.2 秒"收，比它弹出还早，于是再也收不掉，从 28 秒一直挂到片尾；
    *   · 被打断后再回来时，前面已收起的日子标签跟着重新出来，镜头也飞回整条轨（不再等最后一个日子后 2.2 秒）；
    *   · 每个日子可挂 logos（标志）和一张小图 image（标签上方；带图的重点日子标签也放在轨道上方）。 */
+  // 12-26（LX）：几条线从 at 起 LX_DUR 秒内淡到没有
+  function lineExit(a, ms, at) { ms.forEach(function (m) { if (m) a.U(m.material.uniforms.uFade, 1, 0, at, LX_DUR, 'power1.inOut'); }); }
   TPL.timeline = {
     ext: [11, 11],
     build: function (b) {
@@ -1458,7 +1465,10 @@
         a.ST(E.arc.material.uniforms.uReveal, { value: 0 }); a.U(E.arc.material.uniforms.uReveal, 0, 1, wt, 1.1, 'power2.inOut'); a.show(E.lWait, wt + 0.7);
       }
       E.ticks.forEach(function (k) { a.tl.fromTo(k.glow.material, { opacity: self.gk(k.hot ? 0.9 : 0.5) }, { opacity: 0, duration: 0.8 }, c.end); });
-      a.U(E.rail.material.uniforms.uFade, 1, 0.35, c.end + 0.2, 1);
+      if (LX) {                                    // 12-26：整条轴跟着这一章退场（见文件头 LX）；圆点三个方向一起缩，免得只缩高度留下一片
+        lineExit(a, [E.rail, E.arc].concat(E.ticks.map(function (k) { return k.post; })), c.end);
+        E.ticks.forEach(function (k) { a.tl.fromTo(k.disc.scale, { x: 1, y: 1, z: 1 }, { x: 0.001, y: 0.001, z: 0.001, duration: LX_DUR, ease: 'power1.inOut' }, c.end); });
+      } else a.U(E.rail.material.uniforms.uFade, 1, 0.35, c.end + 0.2, 1);
       E.st = st; E.last = last; E.segs = segs;
     },
     cams: function (b) {
@@ -1680,6 +1690,10 @@
       a.ST(Md.jGlow.material, { opacity: 0 }); a.tl.fromTo(Md.jGlow.material, { opacity: 0 }, { opacity: self.gk(0.9), duration: 0.6 }, f0);
       a.show(Md.lEff, bt(b, 'a', f0 + 1.0) - 0.1); a.show(Md.lPrice, bt(b, 'b', f0 + 3.0) - 0.1);
       [Md.lEff, Md.lPrice].forEach(function (lb) { a.hide(lb, c.end + 0.3, 0.5); });
+      if (LX) {                                    // 12-26：三段路和路口光点跟着这一章退场（见文件头 LX）
+        lineExit(a, [Md.trunk, Md.pa, Md.pb], c.end);
+        a.tl.fromTo(Md.jGlow.material, { opacity: self.gk(0.9) }, { opacity: 0, duration: LX_DUR, ease: 'power1.inOut' }, c.end);
+      }
       Md.f0 = f0;
     },
     cams: function (b) { return [{ t: b._.o.f0 + 0.6, s: b._.shA, dur: 1.3, ease: 'io', arc: 4 }]; },
@@ -3218,6 +3232,7 @@
     this.cues = this.v.cues || [];
     CS = !!this.v.cardsync;              // 11-21：卡片数值跟着旁白出（见 OVP_Z 上面 CS 的说明）
     LG = !!this.v.layoutguard;           // 11-22：画面防叠压（见文件头 LG）
+    LX = !!this.v.lineexit;              // 12-26：换章收线（见文件头 LX）
     this.duration = +this.v.duration || 1;
     this.t = 0; this.base = 0; this.at = 0; this.playing = false; this.started = false; this.ended = false;
     this.cc = this.store('fd.video.cc', '1') !== '0';
