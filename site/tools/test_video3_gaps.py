@@ -12,6 +12,9 @@
      第 14 步输入指纹关着是空字符串（往期不重做），开了才变；
   5. blank_spans 开着时写 opener、bare（章首那段不再被吞），关着时和原来一样；导演第二轮的空档说明认得 bare；
   6. compile_chapters：数字递进、传播链垫的图编成 photo_img，补图的标记不进播放器数据。
+  7. 12-08 加（FD_CARD_CUE，默认开）：对比卡各根条的触发词只在出卡以后、下一块以前找，数按整个数认（bar_cues）；
+     对比卡的条、大数字、底注在收卡前出齐（把播放器里对比卡那一截取出来用 node 跑，记下每样东西排在几秒；没有 node 就跳过）；
+     关掉时 T、时刻都和原来一样。
 画面（播放器那一半）的核对用新旧并排截帧做，见 本机资料/试验/维护_1121/对比说明.md；这里不开浏览器。
 
 用法（在项目根运行）：~/.venvs/frontier-daily/bin/python site/tools/test_video3_gaps.py
@@ -20,6 +23,9 @@
 import copy
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -216,6 +222,123 @@ class CardCues(unittest.TestCase):
         T["ipo.nx.show"] = 22.0                       # 下一块 22 秒就来了：旁白后面才说到的都不补
         SB.card_cues(sb, T, mk, fake_al(self.NARR, 19.0))
         self.assertNotIn("ipo.raise.foot", T)
+
+
+class BarCues(unittest.TestCase):
+    """12-08：触发词"50%"原来从章首找、只剩"50"，落在出卡以前的"50 分"上。文字是编的。"""
+    NARR = "工程师说，它内部评分只有 50 分。再看规格，北岸 950T 的带宽是对手的 3 倍，容量只有它的 50%，价格低 13%。最后看交货。"
+
+    def case(self, *cues):
+        c = {"id": "chip", "kind": "story", "narration": self.NARR, "blocks": [
+            {"type": "quote_card", "id": "eng", "text": {"zh": "x"}, "cues": {"show": "工程师说"}},
+            {"type": "compare_panel", "id": "spec", "head": {"zh": "规格"}, "cues": {"show": "再看规格"},
+             "bars": [{"value": 0.5, "cue": q} for q in cues]},
+            {"type": "tile_row", "id": "ship", "cues": {"show": "最后看交货"}}]}
+        sb, al = sb_of(c), fake_al(self.NARR, 10.0)
+        T = {}
+        for b in c["blocks"]:
+            T["chip.%s.show" % b["id"]] = video_align.find(al, b["cues"]["show"], scene=1)[0]
+        for k, q in enumerate(cues):                             # 和 video3_build.align 一样：从章首找第一次出现
+            f = video_align.find(al, q, after=9.7, scene=1)
+            T["chip.spec.bars%d" % k], T["chip.spec.bars%d.end" % k] = f[0], f[1]
+        return sb, T, marks((10.0, 24.0, 26.0)), al
+
+    def at(self, word):
+        return round(10.0 + 0.2 * self.NARR.index(word), 3)
+
+    def run_post(self, env, *cues):
+        import video3_build as VB
+        sb, T, mk, al = self.case(*cues)
+        before = dict(T)
+        with mock.patch.dict(os.environ, {"FD_BARE_FIX": "off", "FD_CARD_SYNC": "off", "FD_CARD_CUE": env}), mock.patch.object(VB, "say", lambda *a: None):
+            VB.post_align(Path("/nonexistent"), sb, T, mk, al)
+        return before, T
+
+    def test_whole_number_after_card(self):
+        before, T = self.run_post("", "50%", "13%")
+        self.assertEqual(before["chip.spec.bars0"], self.at("50 分"))          # 原来的找法：出卡以前的"50 分"
+        self.assertLess(before["chip.spec.bars0"], before["chip.spec.show"])
+        self.assertEqual(T["chip.spec.bars0"], self.at("50%"))                # 现在：不是"50 分"，也不是"950T"
+        self.assertGreater(T["chip.spec.bars0.end"], T["chip.spec.bars0"])
+        self.assertEqual({k: v for k, v in T.items() if "bars0" not in k}, {k: v for k, v in before.items() if "bars0" not in k})
+
+    def test_off_same_as_before(self):
+        before, T = self.run_post("off", "50%", "13%")
+        self.assertEqual(T, before)
+
+    def test_fallback_keeps_old_time(self):
+        before, T = self.run_post("", "内部评分", "带宽")                        # 只在出卡以前说过的、本来就对的：都不动
+        self.assertEqual(T, before)
+
+    def test_not_past_next_block(self):
+        sb, T, mk, al = self.case("50%")
+        T["chip.ship.show"] = self.at("容量")                                # "50%"落在下一块开始以后：照旧用原来的时刻
+        before = dict(T)
+        SB.bar_cues(sb, T, mk, al)
+        self.assertEqual(T, before)
+
+    def test_words_after_digit_still_found(self):
+        al = fake_al("2026 年发布，型号 950 带宽翻倍。", 10.0)
+        self.assertIsNotNone(SB.find_in(al, "带宽翻倍", 9.0, 1, num=True))    # 不以数字开头的字，前面挨着数字也算
+        self.assertIsNone(SB.find_in(al, "50", 9.0, 1, num=True))
+
+
+class CardInTime(unittest.TestCase):
+    """12-08：对比卡的条、大数字、底注在收卡前出齐。把播放器里对比卡那一截原样取出来在 node 里跑，记下每样东西从几秒开始动。"""
+
+    def times(self, t, next_t, sync=True, cue=True, bars=2, end=99.0):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("没有 node")
+        js = (ROOT / "site" / "v3" / "video3.js").read_text(encoding="utf-8")
+        fns = ""
+        for name in ("bt", "firstT", "fillTimes", "listT"):
+            m = re.search(r"\n  function %s\(.*?\n(?=  function |  //|  /\*|  var |  TPL)" % name, js, re.S)
+            self.assertIsNotNone(m, name)
+            fns += m.group(0)
+        a = js.index("  // 11-08（K45）：同章下一块开始前 0.4 秒收起卡片")
+        part = js[a:js.index("  /* ---- 玻璃卡片：从 A 到 B 两个大字")]
+        prog = ("var FX=true,LG=false,DEG=Math.PI/180,TPL={},log={},clamp=function(v,a,b){return Math.min(b,Math.max(a,v));};" + fns + part) + (
+                "CS=%s;CC=%s;var N=%d,bar=[],val=[];for(var i=0;i<N;i++){bar.push('bar'+i);val.push('val'+i);}"
+                "var el={querySelectorAll:function(q){return q==='[data-bar]'?bar:val;},querySelector:function(q){return q==='.kpi'?'kpi':'foot';}};"
+                "var b={t:%s,_:{c:{vs:0,end:%s},nextT:%s,o:{bars:bar.map(function(){return{value:0.5};}),lb:{el:el},pan:{material:{uniforms:{uFade:{}}}}}}};"
+                "var rec={ST:function(){},U:function(){},show:function(){},hide:function(x,at){log.hide=at;},"
+                "tl:{fromTo:function(e,f,to,at){log[e]=at;}}};"
+                "TPL.compare_panel.tl(b,rec);console.log(JSON.stringify(log));") % (
+            json.dumps(sync), json.dumps(cue), bars, json.dumps(t), json.dumps(end), json.dumps(next_t))
+        return json.loads(subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True).stdout)
+
+    def test_last_number_after_card_closes(self):
+        t = {"show": 20.0, "bars0": 21.0, "bars1": 24.7, "kpi": 24.7}             # 下一块 25.0 秒：24.6 秒收卡
+        r = self.times(t, 25.0)
+        self.assertAlmostEqual(r["hide"], 24.6)
+        for k, dur in (("bar1", 0.9), ("val1", 0.5), ("kpi", 0.5), ("foot", 0.5)):
+            self.assertLessEqual(r[k] + dur, r["hide"] - 0.35, k)                  # 动完还留一会儿才收
+        self.assertAlmostEqual(r["bar0"], 20.9)                                   # 来得及的不动
+        old = self.times(t, 25.0, cue=False)
+        self.assertGreater(old["val1"], old["hide"])                              # 关着和原来一样：收卡以后才排到
+        self.assertAlmostEqual(old["bar1"], 24.6)
+
+    def test_in_time_untouched(self):
+        t = {"show": 20.0, "bars0": 21.0, "bars1": 24.0, "kpi": 24.0, "foot": 25.0}
+        self.assertEqual(self.times(t, 30.0), self.times(t, 30.0, cue=False))
+        self.assertEqual(self.times(t, None), self.times(t, None, cue=False))     # 章里最后一块
+
+    def test_needs_card_sync(self):
+        t = {"show": 20.0, "bars0": 21.0, "bars1": 24.7}
+        self.assertEqual(self.times(t, 25.0, sync=False), self.times(t, 25.0, sync=False, cue=False))
+
+    def test_short_card(self):
+        r = self.times({"show": 20.0, "bars0": 21.9, "bars1": 22.5}, 20.5)        # 只停 2 秒的卡：也不早于卡片出来
+        self.assertGreater(min(r["bar0"], r["bar1"]), 20.0)
+        self.assertLess(r["val1"], r["hide"])
+
+    def test_data_key(self):
+        src = (TOOLS / "video3_build.py").read_text(encoding="utf-8")
+        self.assertRegex(src, r'data\["cardsync"\] = True\n        if SB\.card_cue_on\(\):[^\n]*\n            data\["cardcue"\] = True\n')
+        for v, want in (("", True), ("on", True), ("off", False), ("关", False)):
+            with mock.patch.dict(os.environ, {"FD_CARD_CUE": v}):
+                self.assertEqual(SB.card_cue_on(), want, v)
 
 
 class Switches(unittest.TestCase):

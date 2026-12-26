@@ -530,8 +530,12 @@ def post_align(issue, sb, T, marks, al):
       · 卡片数值跟着旁白出（SB.card_cues）：对比卡没写触发词的条、大数字、底注按旁白里说到的地方补时刻；
       · 画面空档自动补图（SB.fix_bare）：按"画面上有没有图"量空档，白卡期间垫上一张图、分岔路章把路尽头的图提到画路的时候。
     改的是内存里的 sb 和 T（分镜文件不动）。返回 {"cardsync": [说明…], "barefix": [说明…]}（开关关着的那一项没有）；
-    说明只印进第 14 步日志，数据里只写 cardsync: true（build）。"""
+    说明只印进第 14 步日志，数据里只写 cardsync: true（build）。
+    12-08 加：这两件以前先把对比卡各根条的触发词重找一遍（SB.bar_cues，环境变量 FD_CARD_CUE，默认开，off 什么都不做），只改 T。"""
     out = {}
+    if SB.card_cue_on():                         # 12-08：对比卡各根条的触发词只在出卡以后找、数按整个数认
+        for n in SB.bar_cues(sb, T, marks, al):
+            say("  " + n)
     if SB.card_sync_switch()[0]:
         notes = SB.card_cues(sb, T, marks, al)
         say("  卡片数值跟着旁白出：开（%s）%s" % (SB.card_sync_switch()[1], "，补了 %d 处时刻" % len(notes) if notes else ""))
@@ -1008,6 +1012,8 @@ def build(issue, mp3, marks, dur, al, T, titles, narr, sb, cards, facts, pl=None
     # 开关关着时不写这个键
     if (sync or {}).get("cardsync") is not None:
         data["cardsync"] = True
+        if SB.card_cue_on():                     # 12-08：对比卡的条、大数字、底注在收卡前出齐（video3.js 的 CC）；FD_CARD_CUE=off 不写
+            data["cardcue"] = True
     # 11-22：画面防叠压（video3.js 读 layoutguard，见那边的 LG：分岔对照同侧小卡按前一张带不带图让开、压图对比卡放不下时收紧）。
     # 开关关着时不写这个键，数据和加开关以前逐字节一样
     gon, gwhy = SB.layout_guard_switch()

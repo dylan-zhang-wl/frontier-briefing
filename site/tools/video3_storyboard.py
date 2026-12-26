@@ -285,6 +285,14 @@ def image_take_switch():
     return _switch("FD_VIDEO_IMAGE_TAKE", IMAGE_TAKE_KEY)
 
 
+# 12-08 加（12-04、12-07 审片，对比卡两处触发时刻）：只用环境变量 FD_CARD_CUE 管，默认开，写 off 和改以前逐字节、逐像素一样
+# （做法同 video_align 的 FD_KEEP_TOKEN；不进 fd_开关.json、不进第 14 步指纹，往期不重做）。开着时：
+#   · 对比卡各根条的触发词只在这张卡出来以后找、数按整个数认（bar_cues）；
+#   · 数据多写 cardcue: true（"卡片数值跟着旁白出"也开着时才写），播放器让条、大数字、底注在收卡前出齐（video3.js 的 CC）。
+def card_cue_on():
+    return str(os.environ.get("FD_CARD_CUE") or "on").strip().lower() not in _OFF
+
+
 # 11-22 加（画面两处叠压：分岔对照同侧小卡、压图对比卡超高）：画面防叠压。做法同上面几个，默认关；
 # pipeline/orchestrator/common.py 的 layout_guard_switch 是同一套规则，两边要一起改。
 # 开着时组装数据只多写 layoutguard: true（video3_build），播放器 site/v3/video3.js 的 LG 读它；关着不写，视频和加开关以前逐像素一样。
@@ -2208,7 +2216,7 @@ def _common_phrases(text, narr, n_min=SYNC_FOOT_MIN):
 
 def find_in(al, phrase, after, scene, num=False):
     """在对齐结果（al["units"]，只有字、字母、数字）里找 phrase，返回 (开始秒, 结束秒) 或 None；after 之前、别的章的不算。
-    num：找的是数，前一个字是数字的不算（"50"不落进"111.50"、"83"不落进"183"——对齐结果里没有小数点和逗号），
+    num：找的是数，以数字开头的、前一个字也是数字的不算（"50"不落进"111.50"、"83"不落进"183"——对齐结果里没有小数点和逗号），
     找的字以数字结尾时，后一个字是数字的也不算。"""
     import video_align
     key = video_align.norm(phrase)
@@ -2220,12 +2228,48 @@ def find_in(al, phrase, after, scene, num=False):
     while i >= 0:
         u0, u1, j = units[i], units[i + len(key) - 1], i + len(key)
         ok = u0["s"] >= after - 1e-6 and (scene is None or u0.get("scene") == scene)
-        if ok and num and ((i > 0 and flat[i - 1].isdigit()) or (key[-1].isdigit() and j < len(flat) and flat[j].isdigit())):
+        if ok and num and ((key[0].isdigit() and i > 0 and flat[i - 1].isdigit()) or (key[-1].isdigit() and j < len(flat) and flat[j].isdigit())):
             ok = False
         if ok:
             return u0["s"], u1["e"]
         i = flat.find(key, i + 1)
     return None
+
+
+def bar_cues(sb, T, marks, al):
+    """12-08 加（FD_CARD_CUE，post_align 在 card_cues 以前调）：对比卡（compare_panel）分镜里写了触发词的条，重新找一遍时刻。
+    原来从这一章开头找第一次出现的地方，比对又只看字、字母、数字："50%"只剩"50"，落在卡片出来以前的"50 分"上，
+    条一出卡就是满的（12-07）。现在只在这张卡出来以后、下一块开始以前找，数按整个数认（find_in 的 num：不落进"950"）；
+    这一段里找不到的照旧用原来的时刻。改 T，返回说明。"""
+    notes = []
+    for i, c in enumerate(sb.get("chapters") or []):
+        if i >= len(marks or []):
+            continue
+        blocks = [b for b in c.get("blocks") or [] if isinstance(b, dict)]
+        starts = []
+        for b in blocks:
+            ts = _block_times(c, b, T)
+            starts.append(ts.get("show", min(ts.values())) if ts else None)
+        for j, b in enumerate(blocks):
+            pre = "%s.%s." % (c.get("id"), b.get("id"))
+            show = T.get(pre + "show")
+            if b.get("type") != "compare_panel" or show is None:
+                continue
+            nxt = min([x for jj, x in enumerate(starts) if x is not None and x > show + 0.05 and blocks[jj].get("type") != "image_card"]
+                      or [marks[i]["end"]])
+            for k, bar in enumerate(b.get("bars") or []):
+                s, key = _spec(bar.get("cue")) if isinstance(bar, dict) else None, "%sbars%d" % (pre, k)
+                if not s or s["say"].startswith("@") or key not in T:
+                    continue
+                f = find_in(al, s["say"], show - 0.3, i, num=True)
+                if not f or f[0] >= nxt - 0.3:
+                    continue
+                t = round(f[0] + s["offset"], 3)
+                if t != T[key]:
+                    notes.append("「%s」compare_panel/%s 第 %d 根条的触发词“%s”：%.1f 秒改成 %.1f 秒（卡片 %.1f 秒出来）" % (
+                        c.get("id"), b.get("id"), k + 1, s["say"], T[key], t, show))
+                    T[key], T[key + ".end"] = t, round(f[1] + s["offset"], 3)
+    return notes
 
 
 def card_cues(sb, T, marks, al):
