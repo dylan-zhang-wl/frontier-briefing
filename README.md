@@ -181,6 +181,7 @@
 - 视频配图卡收起前一张截图卡（11-21 加，11-21 用户看过并排图，定开；同日接进 `fd_开关.json` 的"配图收截图卡"，只管一次在命令前写 `FD_VIDEO_IMAGE_TAKE=on`／`off`）：配图卡说到时截图卡收起、配图立在截图卡的位置（11-16 英伟达章、DeepSeek 章那种）。说明见 `site/tools/README_video3.md`"配图＋动效结合"一节；等你看了并排图再定要不要常开。
 - `画面防叠压`、`画面叠压检查`（11-22 加，文件里没写按关；11-22 用户同意并进来，两个都定开）：前者修两处版式——分岔对照同一边前一张小卡带题图、后面还有卡时，下一张往下让开、和前一张对齐（11-12 第 115 秒、11-22 第 113–120 秒第二张压在第一张的字上）；压在配图上的对比卡内容放不下时才一级一级收紧间距和大数字（11-22 第 70.5 秒底注被挤出卡片、被字幕盖住），放得下的卡不动；关掉就和加开关以前逐像素一样。后者在第 14 步成片就位后另开一页逐 0.5 秒量卡片外框（同一边小卡相交、卡片内容超出卡片、卡片字压在字幕条下），写进 `logs/视频_叠压检查.json`、第 14 步提醒一行、`自检.md` 一行；只提醒，不挡、不进导演"必须改"，成片不动。只管一次：`FD_LAYOUT_GUARD=on`／`off`、`FD_LAYOUT_CHECK=on`／`off`。说明见 `site/tools/README_video3.md`"11-22"一节。
 - 网页"听这一段"怎么定跳点，有三处只用环境变量管（默认开，写 `off` 退回原来的做法）：`FD_LISTEN_SENTENCE`（周日对谈从一轮半中间那句跳）、`FD_LISTEN_HEADLINE`（热点按内容找讲它的那一章）、`FD_LISTEN_SCORE`（11-16 加：往前找这一条开讲的那一段，打分时数字统一写法、英文一个词算一个）；第 16 步转写核对查不查跳晚是 `FD_LISTEN_LATE`。
+- 配音对稿的同音数字、分数写法（12-26 加，只用环境变量 `FD_QC_SAMESOUND` 管，默认开，写 `off` 和改以前一样；`pipeline/tts_qc.py` 的 `_align_same`、`_fraction_as_written`）：原稿的汉字被转写成单独一个同音数字（"真武"写成"真 5"）不再算复核念错；"四分之一"被 Whisper 写成"1⁴""1/4""1分4分"，两个新模型都听成"4分之1"就不重录。原稿本来的数字错（12→2、3.1→31）、人名按声调比、"一千零九→109"新模型听对也照重录，都不变。
 - 字母数字中间的冒号（D:5、10:30、1:1）当一个整体（11-21 加，只用环境变量 `FD_KEEP_TOKEN` 管，默认开，写 `off` 退回原来的做法）：视频字幕不在这里切成两条（`video_align.py`），网页和视频换行不在这类冒号后折（`zh_breaks.py`）。全角冒号只认两边都是数字的（3：2）。
 
 **测试**（不花钱）：
@@ -189,6 +190,7 @@ export PYTHONDONTWRITEBYTECODE=1                                # 仓库在 iClo
 PY=~/.venvs/frontier-daily/bin/python
 $PY -m unittest pipeline/test_fd_motion.py                     # pipeline/ 下还有 test_lexicon_check、test_spoken_numbers 等
 $PY -m unittest pipeline/test_tts_qc_numbers.py pipeline/test_tts_qc_asr2.py   # 对稿数字整数比对、第二个听写模型复核（假的听写进程，不载模型）
+$PY -m unittest pipeline/test_tts_qc_samesound.py              # 同音数字、分数写法不算念错（同上，不载模型）
 $PY -m unittest pipeline/test_fd_voice_reserve.py              # 剩的钱够录一整期才用 Gemini，不够整期换备用（假账本）
 $PY -m unittest pipeline/test_dialog_time.py                    # 备用声音重录看时间（假引擎、假时钟；要 ffmpeg，约两分钟）
 $PY site/tools/test_video3_director.py                          # site/tools/ 下 test_*.py 同理

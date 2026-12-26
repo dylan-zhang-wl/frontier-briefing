@@ -74,6 +74,16 @@ Slator→Slayter……）；加上第二条以后只命中 11-10 视频 Fable �
       每段的结果按"音频＋起止秒"存进缓存（FD_ASR2_CACHE，默认 ~/.cache/frontier-daily/tts/asr2），重跑不再听。
 两个开关都关着时，check() 的结果和加这两项以前一模一样，也不起新模型的进程。
 
+同音数字、分数写法（2026-12-26 加，_align_same、_fraction_as_written；只用环境变量 FD_QC_SAMESOUND 管，没写按开，写 off 和加以前一样）：
+    · 汉字写成同音数字不算念错：12-22 播客、视频"平头哥真武"，Whisper 和两个新模型都写"真五"，归一化成"真5"以后，"武"和"5"
+      按记号比对不上，判了复核念错。现在挑可疑处、看新模型听成什么时，原稿的汉字对上转写里一个单独的数字，按不带声调的拼音
+      一样就算对（以前只有 1＝yi）。只管"原稿是汉字、转写是数字"：原稿本来是数的照旧归"数字不符"。不算的：数字挨着别的数字、
+      小数点、百分号、量级字；旁边紧跟着多字、少字、换字的（12-23"无数种细胞"三个模型都写"五种细胞"，"数"没了，照旧判念错）；
+      load_tone_names() 里的名字（人名按声调比，"陈立武"写成"陈立5"照旧挑出来，和以前一样）。
+    · 原稿的"四分之一"，Whisper 写成"1⁴""1/4""1分4分"（分子在前、两个数都在、没有别的数）：只算"同音写法"，不直接算对——
+      两个新模型都听成"4分之1"才不重录，有一个听得不一样照旧重录（12-20 周日深谈第 55 轮、视频旁白第 1 块）。普通的"14"不算
+      （真念成"十四"也是这么写）。别的数字不符一条没动："一千零九"写成"109"，新模型听成 1009 也照重录。
+
 11-16 回放补的三处（2026-11-16 加；都在上面两项的开关后面，开关关着时不起作用；用户 11-16 耳听是标准答案，
 新旧对比见经验库第五部分第 87 件）：
     · 挨着英文名的中文差异拆出来复核（_split_latin）：可疑处是把只隔 1 个对上的字的差异并成一处挑的，并进来一个英文名，
@@ -370,6 +380,47 @@ def _qc_pinyin_sets(toks):
     """可疑处、新模型复核用（2026-11-16 加）：和 _pinyin_sets 一样，只是数字 1 也当 yi。"一"在不在数字上下文里，原稿和转写
     可能认得不一样（原稿"一边说"、"一封信"留着"一"，转写写成"1边说"、"1份"），这样两边照样对得上。"""
     return [k | {"yi"} if t == "1" else k for t, k in zip(toks, _pinyin_sets(toks))]
+
+
+SAME_ENV = "FD_QC_SAMESOUND"
+_DIGIT_PINYIN = {"0": ("ling",), "2": ("er", "liang"), "3": ("san",), "4": ("si",), "5": ("wu",), "6": ("liu",),
+                 "7": ("qi",), "8": ("ba",), "9": ("jiu",)}       # 1＝yi 归 _qc_pinyin_sets
+
+
+def same_switch():
+    """同音数字、分数写法那两条开没开（12-26 加，见文件头）：只看环境变量 FD_QC_SAMESOUND，没写、认不出都按开。"""
+    v = str(os.environ.get(SAME_ENV) or "").strip().lower()
+    return v not in ("off", "0", "false", "no", "关", "关闭", "关掉")
+
+
+def _name_positions(ref, names):
+    """原稿记号里被 names 盖住的下标。"""
+    out = set()
+    for nm in names:
+        L = list(nm)
+        for k in range(len(ref) - len(L) + 1):
+            if ref[k:k + len(L)] == L:
+                out |= set(range(k, k + len(L)))
+    return out
+
+
+def _align_same(how, ref, hyp, in_name=frozenset()):
+    """按不带声调的拼音对齐（how 是 align 或 align_fit）；开着 FD_QC_SAMESOUND 时，原稿的汉字对上转写里单独一个同音数字也算对
+    （规矩见文件头"同音数字"）。in_name：原稿里属于名字的下标，不用这一条。"""
+    kr, kh = _qc_pinyin_sets(ref), _qc_pinyin_sets(hyp)
+    if not (_pinyin and same_switch()):
+        return how(ref, hyp, kr, kh)
+    def lone(j):
+        around = hyp[max(0, j - 1):j] + hyp[j + 1:j + 2]
+        return not any(t in "0123456789.%百千万亿" for t in around)
+    # 数字那边记成"#wu"，只有原稿的汉字才带"#wu"：原稿的数字、名字里的字都碰不上
+    kr = [k | {"#" + p for p in k} if _is_cjk(t) and i not in in_name else k for i, (t, k) in enumerate(zip(ref, kr))]
+    kh = [k | {"#" + p for p in _DIGIT_PINYIN[t]} if t in _DIGIT_PINYIN and lone(j) else k
+          for j, (t, k) in enumerate(zip(hyp, kh))]
+    ops = how(ref, hyp, kr, kh)
+    ok = [o[0] == "E" for o in ops]
+    return [("S", r, h) if op == "E" and _is_cjk(r) and h in _DIGIT_PINYIN and not (all(ok[max(0, s - 1):s + 2])) else (op, r, h)
+            for s, (op, r, h) in enumerate(ops)]
 
 
 def pinyin_error_rate(ref, hyp):
@@ -957,8 +1008,48 @@ def number_mismatches(ref_text, hyp_text, ref=None, hyp=None, ops=None):
         if near_latin and _en_in_latin(_sig(ref[a:end]), hyp[max(0, h0 - 1):h1 + 1]):
             continue                           # "Gemini 4 Carbon"转写成一个词"geminiforcarbon"：four 在里面，算念到了
         out.append({"原稿": _join(ref[a:end]), "转写": _join(hyp[h0:h1]), "起": a, "止": end, "转写起": h0, "转写止": h1,
-                    "同音写法": _number_homophone(ref[a:end], hyp[h0:h1])})
+                    "同音写法": _number_homophone(ref[a:end], hyp[h0:h1]) or _fraction_as_written(ref, hyp, pos, a, hyp_text)})
     return out
+
+
+_SUPER = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+_FRACTION_RE = re.compile(r"(?<![\d.])(\d+)\s*(?:([⁰¹²³⁴⁵⁶⁷⁸⁹]+)|[/⁄∕／]\s*(\d+))(?![\d.])|[¼½¾⅐-⅞]")
+
+
+def _fraction_as_written(ref, hyp, pos, a, hyp_text):
+    """原稿第 a 个记号起的数在"X分之Y"里，而转写把整个分数写成了 Y⁽ˣ⁾、Y/X、Y分X分（12-26 加，见文件头"分数写法"）。
+    是的话和同音写法一样，由第二个听写模型定。"""
+    if not same_switch():
+        return False
+    def number(k, step):                       # 从 k 往一个方向数连着的数字，返回 [起, 止)
+        e = k
+        while 0 <= e < len(ref) and _is_digit_tok(ref[e]):
+            e += step
+        return (k, e) if step > 0 else (e + 1, k + 1)
+    if ref[max(0, a - 2):a] == ["分", "之"]:
+        x0, x1 = number(a - 3, -1)
+    else:
+        x0, x1 = number(a, 1)
+    if x0 >= x1 or ref[x1:x1 + 2] != ["分", "之"]:
+        return False
+    y0, y1 = number(x1 + 2, 1)
+    if y0 >= y1 or (y1 < len(ref) and ref[y1] in (".", "%")) or (x0 and ref[x0 - 1] == "."):
+        return False
+    X, Y = "".join(ref[x0:x1]), "".join(ref[y0:y1])
+    h0, h1 = _span(pos, hyp, x0, y1)
+    got = "".join(hyp[h0:h1])
+    if got in (f"{Y}分{X}分", f"{Y}分{X}"):
+        return True
+    if got != Y + X:
+        return False
+    for m in _FRACTION_RE.finditer(hyp_text or ""):     # "14"要在转写原文里真是分数的写法（1⁴、1/4、¼）
+        if m.group(1):
+            top, bottom = m.group(1), (m.group(2) or "").translate(_SUPER) or m.group(3)
+        else:
+            top, _, bottom = unicodedata.normalize("NFKC", m.group(0)).partition("⁄")
+        if (top, bottom) == (Y, X) and abs(len(qc_tokens(hyp_text[:m.start()])) - h0) <= 1:
+            return True
+    return False
 
 
 def _readings(toks):
@@ -1130,7 +1221,7 @@ def suspects(ref, hyp, numbers=True, gap=1, names=None):
     if not _pinyin:
         return []
     names = load_tone_names() if names is None else names
-    ops = align(ref, hyp, _qc_pinyin_sets(ref), _qc_pinyin_sets(hyp))
+    ops = _align_same(align, ref, hyp, _name_positions(ref, names))
     pos = _ref_positions(ops)
     runs, cur, eq = [], None, 0
     for s, (op, ri, hj) in enumerate(pos):
@@ -1498,7 +1589,8 @@ def _model_verdict(kind, ref, x, win, text):
         ops = align_fit(R, _as_digits(M))
         M = _as_digits(M)
     else:
-        ops = align_fit(R, M, _qc_pinyin_sets(R), _qc_pinyin_sets(M))
+        in_name = {k - r0 for k in _name_positions(ref, load_tone_names())}
+        ops = _align_same(align_fit, R, M, in_name)
     pos = _ref_positions(ops)
     core = [k for k in range(c0 - r0, c1 - r0) if re.match(r"[\d㐀-鿿]", R[k])]
     hit = {ri for op, ri, _ in pos if op == "E" and ri is not None}
