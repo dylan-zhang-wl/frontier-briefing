@@ -900,18 +900,49 @@ def para_scores(text, cand):
     return [len(B & grams(p["text"])) for p in cand]
 
 
+# 12-26 加（周六维护）：往前找开讲段时，跨过中间一段"和哪条都不沾"的弱段。12-21 E057（纳德拉）四段和网页标题＋摘要的相同处数是
+# 4、2、14、9，12-23 E045（谷歌 DeepMind）三段是 15、2、30：开讲那一段本来够格，中间隔着的一段只讲细节、不提名字，只有 2 处，
+# run_start 走到它就停，晚了约 27 秒。现在中间恰好隔一段、那一段没有在讲别的条目、再前一段又明明白白在讲这一条，就跨过去。
+# 一次只跨一段；只管单人稿（对谈里短回应多，照旧宁可晚一句）。环境变量 FD_LISTEN_GAP=off 关掉，和改之前逐字相同；FD_LISTEN_SCORE 关着时也不起作用。
+LISTEN_GAP = (os.environ.get("FD_LISTEN_GAP") or "on").strip().lower() not in ("off", "0", "false", "no", "关")
+GAP_OTHER = 4               # 中间那一段和别的条目（网页上的全部中文）有这么多处相同、又比和这一条多，就算在讲别的条目，不跨
+
+
+def gap_before(i, text, mine, own=None):
+    """PARAS[i-1] 不够格算这一条时，能不能跨过它、从 PARAS[i-2] 听。mine：这一条的字对；own：哪几条不算"别的条目"（不给就只有自己）。"""
+    if not LISTEN_GAP or i < 2 or PARAS[i - 2]["ch"] != PARAS[i]["ch"] or PARA_SRC.get(id(PARAS[i]), ({},))[0].get("_对谈轮"):
+        return False
+    own = own or {text}
+
+    def near(p):                # (和这一条, 和别的条目最多) 各几处相同：先只看标题＋摘要，再看网页上的全部中文
+        G = grams(p["text"])
+        rest = [k for k in ITEM_TEXT if k not in own]
+        full = max([len(grams(ITEM_TEXT[k]) & G) for k in own if k in ITEM_TEXT] or [0])
+        return (len(mine & G), max([len(grams(k) & G) for k in rest] or [0]),
+                full, max([len(grams(ITEM_TEXT[k]) & G) for k in rest] or [0]))
+    _, x, f, fx = near(PARAS[i - 1])
+    if x >= WALK_MIN or (fx >= GAP_OTHER and fx > f):
+        return False
+    o, x, f, fx = near(PARAS[i - 2])
+    return o >= WALK_MIN and o > x and f > fx and bool(grams(text) & grams(PARAS[i - 2]["text"]))
+
+
 def run_start(p, text):
     """p 是按分数找到的那一段。往前看同一章里紧挨着的段，还在讲这一条的（至少 WALK_MIN 处相同、比别的条目都像）
-    一并算上，返回最前面那一段。FD_LISTEN_SCORE=off 时原样返回 p。"""
+    一并算上，返回最前面那一段；中间隔着一段和哪条都不沾的，跨过去（gap_before，12-26 加）。FD_LISTEN_SCORE=off 时原样返回 p。"""
     if not LISTEN_SCORE:
         return p
     i = next(i for i, x in enumerate(PARAS) if x is p)
     mine = grams(text)
+    crossed = False
     while i > 0 and PARAS[i - 1]["ch"] == p["ch"]:
         G = grams(PARAS[i - 1]["text"])
         o = len(mine & G)
         if o < WALK_MIN or o <= max((len(grams(k) & G) for k in ITEM_TEXT if k != text), default=0):
-            break
+            if crossed or not gap_before(i, text, mine):
+                break
+            crossed = True
+            i -= 1
         i -= 1
     if PARAS[i] is not p:
         LISTEN_WALK.append((text, p, PARAS[i]))
@@ -958,13 +989,22 @@ def head_chapter(text, own, nth):
     return c
 
 
+# 12-26 开（12-05 写好、当时因为 app.js 没跟着改而默认关）：周末深度／深谈原来跳第一层那一章的开头，混音记的章开头是桥段音乐的开头
+# （12-20 D1 跳 277.83 秒，283.63 秒才开口；12-06、12-13 也是）。现在跳这一章第一段人声前 DEEP_LEAD 秒，不早于章开头；
+# 首屏"听深度／听深谈"和第一层"听这一层"也用这个时刻（site/v3/app.js 的 layerChapter）。播放器里点章节仍从音乐开始。
+# 环境变量 FD_LISTEN_VOICE=off 关掉，和改之前逐字相同。
+LISTEN_VOICE = (os.environ.get("FD_LISTEN_VOICE") or "on").strip().lower() not in ("off", "0", "false", "no", "关")
+DEEP_LEAD = 0.5
+
+
 def listen_at(kind, text, nth=None):
     """“听这一段”跳到哪一秒。有自己章节的栏目（热点、要闻、快讯、一词、预告）在本章里按文字找；
     没有自己章节的（国内外对照的条目：在对谈里可能夹在热点或快讯里讲）在整集的逐轮（逐段）文字里找最像的那一轮。
     11-05 改：网页放在某一栏、播客却在别的章里讲的（11-04 墨芯：网页在要闻，播客在热点三），本章里几乎找不到它
     （本章最高分不到 4，或不到整集最高分的六成，与 listen_check 的判据相同），就跳到整集里主讲它的那一段，
     不再退回本章开头。热点跳章开头，跳哪一章见 head_chapter（11-15 改）。
-    11-16 改：按分数找到那一段以后，往前找这一条开讲的那一段（run_start）；打分数字统一写法、英文按词（grams）。"""
+    11-16 改：按分数找到那一段以后，往前找这一条开讲的那一段（run_start）；打分数字统一写法、英文按词（grams）。
+    12-26 改：往前找时跨过中间一段弱段（gap_before）；周末深度／深谈跳第一段人声前，不跳桥段音乐开头。"""
     if not HAS_POD:
         return None
     keys = KIND_CH.get(kind, ())
@@ -972,7 +1012,8 @@ def listen_at(kind, text, nth=None):
     if kind == "headline" and nth is not None and nth < len(own):
         return head_chapter(text, own, nth)["start"]
     if kind == "deep" and own:          # 周末的深度／深谈：从第一层那一章开头听（按文字找常落在开场的预告上，11-01 彩排遇到）
-        return own[0]["start"]
+        v = next((p["t"] for p in PARAS if p["ch"] == own[0]["title_zh"]), None) if LISTEN_VOICE else None
+        return own[0]["start"] if v is None else max(own[0]["start"], round(v - DEEP_LEAD, 2))
     if own:
         cand = [p for p in PARAS if has_key(p["ch"], keys)] or PARAS
         top_ = 0
