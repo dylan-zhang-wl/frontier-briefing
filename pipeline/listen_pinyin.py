@@ -15,6 +15,10 @@
 11-28 维护改（11-25 审片：pypinyin 给"才"列了罕见的 zai 读音，"在过冬→才果冻"被判成同音）：多音字逐字比时，
 一个字只用它的默认读音和 pypinyin 自带词组库里真用到的读音（common_readings），只在字典里挂着、
 没有哪个词这样念的罕见读音不算（才 zai、也 yi、可 ge）。长 zhang/chang、校 xiao/jiao、地 di/de、重 zhong/chong 都留着。
+
+12-12 维护改（12-11 审片："智谱→质朴"判成不同音）：pypinyin 给整词读音时查词组库，"质朴"挂的是 zhi piao（错的），
+"朴"的常用读音 pu 进不来。现在整词读法对不上时，再逐字比一次：每个字在整词里的读音之外加上它单独念的默认读音，
+两边都只留常见读音（common_readings），有一个对得上就算（"铺路→暴露"照旧不同音："暴"默认 bao）。
 """
 import re
 import sys
@@ -70,7 +74,19 @@ def same_toneless(a, b):
     pa = pinyin(a, style=Style.NORMAL, heteronym=True)
     pb = pinyin(b, style=Style.NORMAL, heteronym=True)
     # 罕见读音不算（11-28 加）：逐字只留 common_readings 里有的
-    return all(set(px) & common_readings(x) & set(py) & common_readings(y) for x, y, px, py in zip(a, b, pa, pb))
+    if all(set(px) & common_readings(x) & set(py) & common_readings(y) for x, y, px, py in zip(a, b, pa, pb)):
+        return True
+    # 整词读法对不上时，再逐字比一次（12-12 加）：pypinyin 按词组库给整词读音，词组库里一个词只挂一种读法，
+    # 而且会有错（"质朴"挂成 zhi piao），这时"朴"的 pu 进不来，"智谱→质朴"被判成不同音（12-11 审片）。
+    # 每个字在整词里的读音之外，再加上这个字单独念的默认读音（朴 pu），两边都只留常见读音（common_readings）。
+    # 不拿全部常见读音比：那样"暴露"的"暴"会带进 pu（一暴十寒），"铺路→暴露"成了同音（本机 12 月差异回放查出）。
+    return all((set(px) | {_default(x)}) & common_readings(x) & (set(py) | {_default(y)}) & common_readings(y)
+               for x, y, px, py in zip(a, b, pa, pb))
+
+
+def _default(ch):
+    """一个字单独念的默认读音（不带声调），pypinyin 多音字列表里的第一个。"""
+    return pinyin(ch, style=Style.NORMAL, heteronym=True)[0][0]
 
 
 def judge(a, b):
