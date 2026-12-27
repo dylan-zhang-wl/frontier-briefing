@@ -16,6 +16,9 @@
 
 三层判定（门槛默认值来自 11-01 测量；voice_profile.json 有"音色把关"一节就读那一节）：
     段（每块／每轮，说话≥5 秒）：低于 0.60 重录，低于 0.65 提醒；
+        —— 2026-12-27 加"长段重录线"：说话≥20 秒的段量得更准，另用一条更高的线（现在只有 庚A，0.72）。12-25 播客第 2 块
+           说话 57 秒、相似度 0.648，只提醒没重录，用户听出"前面声音不对劲"；12-21 到 12-25 庚A 五期 20 秒以上的 55 块里只有它低于 0.75。
+           只对写了线的声音生效；环境变量 FD_TIMBRE_LONG=off 回到原来；
     章（这个人一章里的各轮拼起来，说话≥20 秒）：低于 0.75 提醒；
         —— 不到 20 秒的章不判：单独一块 10–20 秒的录音，同一个人也有约四分之一低于 0.75，判了全是误报；
     整期（各章指纹按说话时长加权平均，对档案）：低于 0.85 提醒——"声音可能变了，比如模型升级，或者档案该重建了"。
@@ -78,7 +81,14 @@ DEFAULTS = {
     "段说话不足秒不判": 5.0,
     "章说话不足秒不判": 20.0,
     "整期说话不足秒不判": 30.0,
+    "长段说话至少秒": 20.0,              # 12-27 加：说话够这么久的段，用下面"长段重录线"里这个声音的线
+    "长段重录线": {"庚A": 0.72},          # 声音叫法 → 线；没写的声音不用这条
 }
+
+
+def long_line_on():
+    """长段重录线（12-27 加，默认开）。环境变量 FD_TIMBRE_LONG=off 回到原来：不管多长都只用"段重录线"。"""
+    return str(os.environ.get("FD_TIMBRE_LONG") or "").strip().lower() not in ("off", "0", "false", "no", "关")
 
 # 建档用的参考人声（只在第一次建档、项目里还没有 参考人声/*.flac 时用到；之后以项目里的 flac 为准）。
 # 都是配音缓存里的原始合成：不带音乐、没变速、没混响。四个声音都念的是第四、五轮同一段样稿（10-31 工作日稿开场＋热点一）。
@@ -107,7 +117,10 @@ def settings(profile=None):
     try:
         prof = profile if isinstance(profile, dict) else json.loads(Path(profile or PROFILE).read_text(encoding="utf-8"))
         for k, v in (prof.get("音色把关") or {}).items():
-            if k in out and isinstance(v, (int, float)):
+            if k == "长段重录线":                    # 12-27 加：这一项是"声音叫法 → 线"的小字典
+                if isinstance(v, dict):
+                    out[k] = {str(a): float(b) for a, b in v.items() if isinstance(b, (int, float))}
+            elif k in out and isinstance(v, (int, float)):
                 out[k] = float(v)
     except (OSError, json.JSONDecodeError, AttributeError):
         pass
@@ -332,12 +345,17 @@ class Checker:
         self.gate = settings(profile)
         self.B, self.meta = load_print(voice)
         self._chapters = []               # [(指纹, 说话秒数)]
+        self.clone = False                # 复刻的备用声音（12-27 加）：只用原来的段重录线，不用"长段重录线"（那条线是拿原声量的）
 
     @classmethod
     def for_cfg(cls, cfg, profile=None):
         """按配音配置找声音；没有这个声音的档案就返回 None（调用方跳过音色把关即可）。"""
         name = voice_for(cfg, profile)
-        return cls(name, profile) if name else None
+        if not name:
+            return None
+        chk = cls(name, profile)
+        chk.clone = bool((cfg.get("clone_ref") if isinstance(cfg, dict) else getattr(cfg, "clone_ref", None)))
+        return chk
 
     def _unready(self):
         """不能判的原因；能判返回 None。"""
@@ -352,6 +370,16 @@ class Checker:
 
     def _skip(self, why, **extra):
         return {"判定": "未判", "声音": self.voice, **extra, "说明": why}
+
+    def _long_line(self, secs):
+        """这个声音、这么长的段该用的"长段重录线"；关掉了、没写这个声音、或段不够长就返回 None。"""
+        lines = self.gate.get("长段重录线")
+        if self.clone or not long_line_on() or not isinstance(lines, dict) or secs < float(self.gate.get("长段说话至少秒") or 20):
+            return None
+        try:
+            return float(lines[self.voice])
+        except (KeyError, TypeError, ValueError):
+            return None
 
     def segment(self, src, sr=None):
         """一块／一轮（的一条）：说话≥5 秒才判。低于重录线→"重录"，低于提醒线→"提醒"，否则"通过"。
@@ -372,6 +400,9 @@ class Checker:
             return self._skip(_MODEL_ERR or "算不出指纹")
         s = similarity(v, self.B)
         redo, warn = self.gate["段重录线"], self.gate["段提醒线"]
+        long_ = self._long_line(secs)
+        if long_ is not None and long_ > redo:            # 长段：线更高；提醒线跟着不低于它
+            redo, warn = long_, max(warn, long_)
         out = {"判定": "重录" if s < redo else "提醒" if s < warn else "通过", "相似度": _r3(s), "说话秒数": secs,
                "声音": self.voice, "门槛": [redo, warn]}
         if out["判定"] == "重录":
