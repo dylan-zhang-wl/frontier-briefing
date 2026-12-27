@@ -98,11 +98,42 @@ def parse_json(text):
         raise
 
 
+def cut_retry_on():
+    """事件卡等 JSON 回答被截断时，关思考、放宽上限再要一次（2026-12-27 加，默认开）。环境变量 FD_CARD_CUT_RETRY=off 回到原来：
+    只补一句提醒、上限不变地再试一次。"""
+    return str(os.environ.get("FD_CARD_CUT_RETRY") or "").strip().lower() not in ("off", "0", "false", "no", "关")
+
+
+def _why_bad(r, max_tokens):
+    """回答解析不了时的说明：只写结束原因、字数和用量，不带回答内容（公开仓库的日志里不印稿子）。"""
+    u = r.get("usage") or {}
+    think = (u.get("completion_tokens_details") or {}).get("reasoning_tokens")
+    return "结束原因 %s，正文 %d 字，输出 %s token%s，上限 %s" % (
+        r.get("finish") or "没给", len(r.get("content") or ""), u.get("completion_tokens", "没给"),
+        "（思考 %s）" % think if think is not None else "", max_tokens or "默认")
+
+
+CUT_MAX = 48000          # 截断后重要一次的输出上限；和 cloud/backup_writer.py 选题、审读用的一样
+
+
 def chat_json(model, system, user, **kw):
-    """要求只输出 JSON；解析失败时补一句提醒再试一次。"""
+    """要求只输出 JSON；解析失败时再试一次：被输出上限截断的（finish_reason 是 length）关思考、把上限放到 CUT_MAX 再要，
+    别的情况补一句提醒再要。两次都不行就报 RuntimeError，写明每次的结束原因和用量。
+    12-27 加：周日专题卡（16 篇材料）两次都断在半截，日志里只有一句 JSONDecodeError，看不出是截断，而且第二次照原样要、照样断。"""
     r = chat(model, system, user, **kw)
     try:
         return parse_json(r["content"]), r
     except (json.JSONDecodeError, ValueError):
-        r2 = chat(model, system, user + "\n\n（再次提醒：只输出一个合法的 JSON 对象，不要任何说明文字。）", **kw)
-        return parse_json(r2["content"]), r2
+        why = [_why_bad(r, kw.get("max_tokens"))]
+        kw2 = dict(kw)
+        if cut_retry_on() and r.get("finish") == "length":
+            kw2["max_tokens"] = max(CUT_MAX, int(kw.get("max_tokens") or 0))
+            kw2["extra"] = {**(kw.get("extra") or {}), "thinking": {"type": "disabled"}}
+        print("  注意：MiMo 的 JSON 不完整（%s），%s再要一次" % (why[0], "关思考、上限放到 %d，" % kw2["max_tokens"] if kw2 != kw else ""),
+              flush=True)
+        r2 = chat(model, system, user + "\n\n（再次提醒：只输出一个合法的 JSON 对象，不要任何说明文字。）", **kw2)
+        try:
+            return parse_json(r2["content"]), r2
+        except (json.JSONDecodeError, ValueError):
+            why.append(_why_bad(r2, kw2.get("max_tokens")))
+            raise RuntimeError("MiMo 两次都没给出完整的 JSON：第 1 次 %s；第 2 次 %s" % tuple(why)) from None

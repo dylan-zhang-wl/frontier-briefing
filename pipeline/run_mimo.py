@@ -701,6 +701,9 @@ def cards(lineup_file, redo=()):
                                       "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
     results = [done.get(i) or new[i] for i in want]
     deep = lineup.get("deep") or {}
+    if deep and new:                                     # 12-27 加：先存下普通卡，专题卡没成时重跑这一步只补专题卡
+        save(old_file, results + [c for i, c in done.items() if i not in want])
+        save(usage_file, usage)
     if deep:                                             # 周末那一题的专题卡（已做过就不重做，--redo D1 重做）
         cid = deep.get("card_id") or "D1"
         if cid in done and cid not in redo:
