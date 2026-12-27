@@ -1771,7 +1771,7 @@
       panelTl(b, a, show);
       if (o.ovp) ovpTl(b, a, bt(b, 'photo', show - 0.3), panelEnd(b, show));
       var els = o.lb.el.querySelectorAll('[data-bar]'), bt2 = listT(b, 'bars', o.bars.length, show + 1.2, 1.5);
-      a.ST(els, { scaleX: 0 });
+      if (els.length) a.ST(els, { scaleX: 0 });      // 12-27：只有大数字、没有对比条的卡不做这一步（空列表会让 GSAP 报“找不到目标”，第 16 步验收按页面报错拦下）
       Array.prototype.forEach.call(els, function (e, i) { a.tl.fromTo(e, { scaleX: 0 }, { scaleX: clamp(+o.bars[i].value || 0, 0.02, 1), duration: 0.9, ease: 'power2.out' }, bt2[i] - 0.1); });
       o.show = show; o.last = bt2.length ? bt2[bt2.length - 1] : show + 1;
       if (CS) {        // 11-21：条尾的数跟着条出；大数字、底注等旁白说到
