@@ -8,6 +8,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -20,9 +21,12 @@ _s.loader.exec_module(gate)
 
 
 class Reserve(unittest.TestCase):
+    month = "2027-01"                                        # 账本按真实时钟的月份记；这里定死一个没有单月例外的月份：上限 10
+
     def ctx(self, month, issue=0.0, budget=0.6):
         d = Path(self.t.name)
-        lg = L.Ledger(d, d / "期", "2026-12-22")
+        with mock.patch.object(L, "month_key", lambda dt=None: self.month):
+            lg = L.Ledger(d, d / "期", self.month + "-22")
         e = [{"服务": "Gemini", "美元": month}]
         lg.month_file.write_text(json.dumps({"条目": e}), encoding="utf-8")
         lg.issue.mkdir(exist_ok=True)
@@ -39,6 +43,21 @@ class Reserve(unittest.TestCase):
 
     def test_config(self):
         self.assertEqual((common.monthly_cap(), common.issue_reserve()), (10.0, 0.55))        # 上限 12-20 用户从 8 调到 10
+
+    def test_december_only(self):
+        """12-27 用户定 12 月提到 $12；前后的月份都还是 10。"""
+        self.assertEqual([common.monthly_cap(m) for m in ("2026-11", "2026-12", "2027-01")], [10.0, 12.0, 10.0])
+        self.assertTrue(self.decide(9.8)["用备用"])
+        self.month = "2026-12"
+        self.assertFalse(self.decide(9.8)["用备用"])
+        self.assertFalse(self.decide(11.45)["用备用"])
+        self.assertTrue(self.decide(11.46)["用备用"])
+        self.assertEqual(self.ctx(9.8).ledger.status()["上限美元"], 12.0)
+
+    def test_bad_exception_falls_back(self):
+        for bad in ({"2026-12": "十二"}, {"2026-12": None}, {"2026-12": True}, [12], "12"):
+            with mock.patch.object(common, "read_json", lambda *a, **k: {"每月 Gemini 配音上限美元（建议）": 10, "每月 Gemini 配音上限美元（单月例外）": bad}):
+                self.assertEqual(common.monthly_cap("2026-12"), 10.0, bad)
 
     def test_enough_keeps_main_voice(self):
         for m in (0.0, 9.0, 9.36, 9.45):                     # 过了九成也不换；正好剩 0.55 也够

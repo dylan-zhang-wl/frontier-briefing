@@ -83,7 +83,7 @@
 | 云端电脑 | GitHub Actions | GitHub Free，每月约 2,000 分钟 | — |
 | 网站 | Cloudflare Worker（只管 `/frontier` 的小程序） | Cloudflare 免费档 | 不发布，网站继续显示上一期 |
 
-**花钱的上限**：配音每期 $0.6、每月 $10（12-20 用户从 $8 调高；`pipeline/voice_profile.json`），程序不许调高；本月剩的钱不够录一整期（少于 $0.55，12-20 用户定；原来是花到九成就换）才整期改用备用声音，照常发布、邮件注明。Google Cloud 项目 `gen-lang-client-0665640995`（另一个不许用的 Google Cloud 项目）任何环节都不用，程序每次配音请求前会拦（`pipeline/tts_engines.py`）。
+**花钱的上限**：配音每期 $0.6、每月 $10（12-20 用户从 $8 调高；2026 年 12 月单月 $12，1 月自动回到 $10；`pipeline/voice_profile.json`），程序不许调高；本月剩的钱不够录一整期（少于 $0.55，12-20 用户定；原来是花到九成就换）才整期改用备用声音，照常发布、邮件注明。Google Cloud 项目 `gen-lang-client-0665640995`（另一个不许用的 Google Cloud 项目）任何环节都不用，程序每次配音请求前会拦（`pipeline/tts_engines.py`）。
 
 ## 四、云端怎么跑
 

@@ -514,7 +514,9 @@ class Gate:
         month_usd = round(sum(float(e.get("美元") or 0) for e in led.get("条目") or [] if e.get("服务") == "Gemini"), 4)
         cap = led.get("上限美元（Gemini 配音）")
         if cap is None:
-            cap = (read_json(self.profile) or {}).get("每月 Gemini 配音上限美元（建议）", DEFAULT_CAP)
+            prof = read_json(self.profile) or {}
+            one = prof.get("每月 Gemini 配音上限美元（单月例外）")          # 12-27 加：和 common.monthly_cap(month) 一样认单月例外
+            cap = (one.get(month) if isinstance(one, dict) else None) or prof.get("每月 Gemini 配音上限美元（建议）", DEFAULT_CAP)
         cap = float(cap)
         bad = []
         if issue_usd > budget + 1e-6:

@@ -391,9 +391,14 @@ def report_actual():
     return str(os.environ.get("FD_REPORT_ACTUAL") or "").strip().lower() not in _OFF
 
 
-def monthly_cap():
+def monthly_cap(month=None):
+    """这个月 Gemini 配音最多花多少美元。month（"2026-12"）在"单月例外"里有数就用那个数，没有就用每月的数。
+    单月例外（2026-12-27 加）：用户定 12 月提到 $12、本月继续用 Shirley；只管写明的那个月，1 月自动回到每月的数。只有用户能改。"""
     prof = read_json(PROFILE, {}) or {}
-    v = prof.get("每月 Gemini 配音上限美元（建议）")
+    one = prof.get("每月 Gemini 配音上限美元（单月例外）")
+    v = one.get(month) if isinstance(one, dict) and month else None
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        v = prof.get("每月 Gemini 配音上限美元（建议）")
     try:
         return float(v)
     except (TypeError, ValueError):

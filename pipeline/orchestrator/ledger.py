@@ -58,7 +58,7 @@ class Ledger:
         return round(sum(float(e.get("美元") or 0) for e in self.issue_data()["条目"] if e.get("服务") == service), 4)
 
     def cap(self):
-        return monthly_cap()
+        return monthly_cap(self.month)
 
     def status(self):
         cap = self.cap()
