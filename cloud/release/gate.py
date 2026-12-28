@@ -19,7 +19,8 @@
     3  logs/fd_state.json   步骤.voice.附加.播客／视频旁白 不是“没配成”；步骤.web.附加.播客 不是“无”；步骤.web2.附加.带视频 为真
     4  logs/fd_state.json   步骤.voice.附加.决定（用备用、原因）、.播客、.视频旁白；05_配音/视频旁白_v3/voice.json 的 engine；
                             播客人声目录 usage.json 的“引擎”。用了 MiMo 备用：原因是花费上限（“本月 Gemini 已记…到上限”“剩下的钱不够”）
-                            或命令行指定（--use-backup）→ 过、记备注；其余（主声音出错后换的、查不到原因）→ 不过
+                            或命令行指定（--use-backup）→ 过、记备注；其余（主声音出错后换的、查不到原因）→ 不过。
+                            决定里写着“小米主声音”（2027-01 起，fd_开关.json）：小米配的 → 过；谷歌接应的 → 过、记备注
     5  logs/fd_state.json   运行记录.命令：做第 13 步网页组装的那次运行没带 --lenient；第 4、7、9 步的“放宽”只记备注
                             （steps.py 只有全是软规则时才会写“放宽”，硬的会停下等人，所以“放宽”本身不挡）
     6  00_调度报告.md        标题行“# 日期 · 版别 · 调度报告”：日期对、版别和星期几对得上（周一到周五工作日版、周六周六版、周日周日版）；
@@ -405,6 +406,12 @@ class Gate:
         uj = read_json(self.issue / human / "usage.json") or {}
         pod_mimo = str(v.get("播客", "")).startswith("MiMo") or "mimo" in str(uj.get("引擎", "")).lower()
         vid_mimo = str(v.get("视频旁白", "")).startswith("MiMo") or str(vj.get("engine", "")).lower() == "mimo"
+        if d.get("小米主声音"):                  # 12-28 用户定：1 月起小米是主声音，谷歌只在小米没配成时接应
+            pod_g = not pod_mimo
+            if pod_g:
+                note = "小米（MiMo）没配成播客，这一期由谷歌原声接应"
+                return self.add(4, True, note + "，照常放行", ev, [{"类": "备用声音", "说明": note}])
+            return self.add(4, True, "播客用小米（MiMo）配，它是这一期的主声音", ev)
         if not (pod_mimo or vid_mimo):
             return self.add(4, True, "播客、视频旁白都是主声音（Gemini）", ev)
         which = "、".join(x for x, y in (("播客", pod_mimo), ("视频旁白", vid_mimo)) if y)

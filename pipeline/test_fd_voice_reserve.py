@@ -31,7 +31,7 @@ class Reserve(unittest.TestCase):
         lg.month_file.write_text(json.dumps({"条目": e}), encoding="utf-8")
         lg.issue.mkdir(exist_ok=True)
         lg.issue_file.write_text(json.dumps({"条目": [{"服务": "Gemini", "美元": issue}]}), encoding="utf-8")
-        return types.SimpleNamespace(ledger=lg, budget=budget, offline=False, force_backup=False)
+        return types.SimpleNamespace(ledger=lg, budget=budget, offline=False, force_backup=False, day="2026-12-22")
 
     def setUp(self):
         self.t = tempfile.TemporaryDirectory()
@@ -53,6 +53,66 @@ class Reserve(unittest.TestCase):
         self.assertFalse(self.decide(11.45)["用备用"])
         self.assertTrue(self.decide(11.46)["用备用"])
         self.assertEqual(self.ctx(9.8).ledger.status()["上限美元"], 12.0)
+
+    def main(self, value, month=0.0, day="2027-01-04", budget=0.6, need=0.5, offline=False):
+        """小米当主声音时怎么定、先后用谁。need：谷歌录一整期播客约要多少。"""
+        c = self.ctx(month, budget=budget)
+        c.day, c.offline = day, offline
+        with mock.patch.dict("os.environ", {"FD_MIMO_MAIN": value}), \
+                mock.patch.object(type(self.voice), "estimate", lambda s_, c_: {"播客": need * 1.3, "视频": 0.05}):
+            d = self.voice.decide(c)
+        return d, [(m, round(p, 2)) for _, m, p, _ in self.voice.order(d)]
+
+    def test_mimo_main_from_date(self):
+        """12-28 用户定：1 月起小米是主声音；12 月照旧谷歌先、小米后。"""
+        d, seq = self.main("2027-01-01", day="2026-12-31")
+        self.assertEqual((d["用备用"], [m for m, _ in seq], "接应" in d), (False, [False, True], False))
+        for v in ("2027-01-01", "开"):
+            d, seq = self.main(v)
+            self.assertEqual((d["用备用"], d["小米主声音"], [m for m, _ in seq]), (True, True, [True, False]))
+            self.assertEqual((seq[0][1], seq[1][1] > 0.4), (0.0, True))
+        for v in ("关", "2027-13", "什么"):
+            self.assertFalse(self.main(v)[0]["用备用"], v)
+
+    def test_google_rescue_only_if_affordable(self):
+        """谷歌接应：这个月、这一期的钱够录一整期才接，不够就不接，免得录到一半停、钱白花。"""
+        self.assertFalse(self.main("开", month=9.8)[0]["接应"]["能用"])
+        self.assertFalse(self.main("开", need=0.8)[0]["接应"]["能用"])
+        self.assertTrue(self.main("开", need=0.8, budget=1.2)[0]["接应"]["能用"])
+        self.assertFalse(self.main("开", offline=True)[0]["接应"]["能用"])
+        self.assertEqual([m for m, _ in self.main("开", month=9.8)[1]], [True])
+
+    def run_voice(self, ok, main="开", stop=""):
+        """真走一遍第 11 步（配音程序换成假的）。ok：哪种声音配得成。返回 (结果, 依次试了谁)。"""
+        c = self.ctx(0.0)
+        root, tried = Path(self.t.name) / "期", []
+        c.day, c.edition, c.ed, c.issue, c.lenient = "2027-01-04", "weekday", common.EDITIONS["weekday"], root, False
+        c.p = lambda r: root / r
+        c.again, c.state = (lambda: "fd"), types.SimpleNamespace(step=lambda k: {})
+        c.run = lambda s_, cmd, label: (tried.append(label), (0, "") if cmd in ok else (1, "Error: 不行"))[1]
+        v = type(self.voice)
+        with mock.patch.dict("os.environ", {"FD_MIMO_MAIN": main, "FD_VOICE_STOP": stop}), \
+                mock.patch.object(v, "estimate", lambda s_, c_: {"播客": 0.5, "视频": 0.05}), \
+                mock.patch.object(v, "pod_cmd", lambda s_, c_, b, usd, l: ("小米" if b else "谷歌")), \
+                mock.patch.object(v, "vid_cmd", lambda s_, c_, b, usd: ("小米" if b else "谷歌")), \
+                mock.patch.object(v, "spend", lambda *a: 0.0), mock.patch.object(steps, "running_scripts", lambda *a: []), \
+                mock.patch.object(v, "wait_for_director", lambda *a: (False, "")):
+            r = self.voice.run(c, "run")
+        return r, [t.split("·")[1] for t in tried if t.startswith("播客")]
+
+    def test_rescue_order_and_stop(self):
+        r, tried = self.run_voice({"谷歌"})
+        self.assertEqual((tried, r.extra["播客"], r.status), (["MiMo 备用", "主声音"], "主声音", common.DONE))
+        self.assertIn("播客小米没配成", r.warns[0])
+        self.assertEqual(self.run_voice({"小米"})[1], ["MiMo 备用"])
+        self.assertEqual(self.run_voice({"小米"}, main="关")[1], ["主声音", "MiMo 备用"])                  # 12 月照旧
+        r, _ = self.run_voice(set(), stop="1")
+        self.assertEqual((r.status, r.extra["播客"], bool(r.go_on)), (common.FAILED, "没配成", False))       # 云端第一次：先停
+        self.assertTrue(self.run_voice(set())[0].go_on)                                                  # 再来那次：照旧出数据版
+
+    def test_switch_file(self):
+        with mock.patch.dict("os.environ", {"FD_MIMO_MAIN": ""}):
+            self.assertEqual([common.mimo_main(x)[0] for x in ("2026-12-31", "2027-01-01", "2027-02-10")], [False, True, True])
 
     def test_bad_exception_falls_back(self):
         for bad in ({"2026-12": "十二"}, {"2026-12": None}, {"2026-12": True}, [12], "12"):

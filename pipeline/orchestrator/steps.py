@@ -9,6 +9,7 @@
 要模型写的几步（选题、写稿、审读、改稿）和配图这一版是"半自动"：产出已在就检查一遍、采纳；不在就停下，说清在会话里做什么、产出放哪。
 """
 import json
+import os
 import re
 import shutil
 import time
@@ -17,7 +18,7 @@ from pathlib import Path
 from .common import (DONE, FAILED, SKIPPED, WAITING, PIPE, TOOLS, PROMPTS, PROFILE, HELPERS, PLAYWRIGHT, EDITIONS,
                      WEB_DRAFT, STORYBOARD, NARRATION, VIDEO_VOICE, CARDS, LINEUP, NO_PODCAST,
                      read_json, write_json, rel, fp_file, fp_dir, key_lines, tail, running_scripts, today_utc, hours_ago,
-                     gemini_price_out, episode_title, iso, motion_switch, director_switch, narration_switch,
+                     gemini_price_out, episode_title, iso, motion_switch, director_switch, mimo_main, narration_switch,
                      zh_wrap_switch, excerpt_photo_switch, video_switch, bare_fix_switch, card_sync_switch,
                      image_take_switch, layout_guard_switch, layout_check_switch, line_exit_switch, narration_wait_switch, silent_media, NARR_WAIT,
                      report_actual)
@@ -1020,13 +1021,41 @@ class Voice(Step):
             backup, why = True, "本月 Gemini 已记 $%.2f、上限 $%.2f，剩 $%.2f 不够录一整期（要留 $%.2f）" % (
                 spent, cap, max(0.0, cap - spent), st["录一期要留美元"])
         avail = 0.0 if c.offline else max(0.0, min(c.budget - c.ledger.issue_total("Gemini"), cap - spent))
+        short, main = why if backup else "", False
+        if not c.force_backup:                 # 12-28 用户定：1 月起小米是主声音；钱够录一整期时，小米没配成就由谷歌接应
+            main, mwhy = mimo_main(c.day)
+            if main:
+                backup, why = True, mwhy
         if not backup and not c.offline and avail < 0.02:
             backup, why = True, "这一期或本月剩下的钱不够（还剩 $%.3f）" % avail
         # 视频开关关着（2026-11-17 加）：不配视频旁白，不给它留钱，全给播客
         vid_b = round(min(0.10, avail * 0.25), 3) if video_switch()[0] else 0.0
         pod_b = round(max(0.0, avail - vid_b), 3)
-        return {"用备用": backup, "原因": why, "播客预算": 0.0 if backup else pod_b, "视频预算": 0.0 if backup else vid_b,
-                "本月已记": spent, "上限": cap}
+        d = {"用备用": backup, "原因": why, "播客预算": 0.0 if backup else pod_b, "视频预算": 0.0 if backup else vid_b,
+             "本月已记": spent, "上限": cap}
+        if main:
+            d["小米主声音"] = True
+            if c.offline:
+                short = "离线"
+            elif not short:
+                need = self.estimate(c)["播客"] or 0.0
+                if pod_b < round(need / 1.3, 3):         # estimate 已经多算三成；连不多算的那份都不够，录到一半会停，白花钱
+                    short = "这一期最多还能花 $%.2f，谷歌录一整期约要 $%.2f" % (pod_b, need / 1.3)
+            d["接应"] = {"能用": not short, "原因": short or "小米没配成时，谷歌原声重录一遍", "播客预算": 0.0 if short else pod_b,
+                       "视频预算": 0.0 if short else vid_b}
+        return d
+
+    @staticmethod
+    def order(d):
+        """先用哪个声音、没配成再用哪个：[(第几次, 是不是小米, 播客预算, 视频预算)]。"""
+        g, m = (False, d["播客预算"], d["视频预算"]), (True, 0.0, 0.0)
+        if not d["用备用"]:
+            seq = [g, m]
+        elif (d.get("接应") or {}).get("能用"):
+            seq = [m, (False, d["接应"]["播客预算"], d["接应"]["视频预算"])]
+        else:
+            seq = [m]
+        return [(i,) + x for i, x in enumerate(seq, 1)]
 
     def pod_cmd(self, c, backup, budget, loose):
         e, pod = c.ed, c.p(c.ed["播客稿"])
@@ -1074,7 +1103,10 @@ class Voice(Step):
         d = self.decide(c)
         von = video_switch()[0]
         lines = []
-        if d["用备用"]:
+        if d.get("小米主声音"):
+            r = d["接应"]
+            lines.append("声音：小米（主声音，MiMo 复刻，不花钱；%s）；谷歌接应：%s（%s）" % (d["原因"], "能用" if r["能用"] else "不能用", r["原因"]))
+        elif d["用备用"]:
             lines.append("声音：整期改走 MiMo 备用（%s）；Gemini 预算 0" % d["原因"])
         elif von:
             lines.append("声音：主声音（Gemini）；这一期播客最多 $%.3f、视频旁白最多 $%.3f（本月已记 $%.2f / 上限 $%.2f）"
@@ -1139,11 +1171,10 @@ class Voice(Step):
                          ((c.state.step("revise") or {}).get("附加") or {}).get("放宽时长"))
             # ---- 播客
             pod_ok, engine = False, "MiMo 备用" if d["用备用"] else "主声音"
-            for attempt, backup in ((1, d["用备用"]), (2, True)):
-                if attempt == 2 and d["用备用"]:
-                    break
+            say_who = {True: "小米", False: "谷歌接应"} if d.get("小米主声音") else {True: "备用", False: "主声音"}
+            for attempt, backup, usd, _ in self.order(d):
                 t0 = time.time()
-                rc, out = c.run(self, self.pod_cmd(c, backup, 0.0 if backup else d["播客预算"], loose),
+                rc, out = c.run(self, self.pod_cmd(c, backup, usd, loose),
                                 "播客·%s" % ("MiMo 备用" if backup else "主声音"))
                 spent = self.spend(c, "播客", speech / "usage.json", t0)
                 kind = None if rc == 0 else self.classify(out)
@@ -1157,7 +1188,7 @@ class Voice(Step):
                 if kind == "稿子长短":
                     return R(WAITING, "稿子长短不合要求，配音前就拦下了（没花钱）", key_lines(out, 3), todo=[
                         "把播客稿改到规定时长（%s，见对应写稿指令文末'程序检查'），再运行：%s" % (e["日子"], c.again())])
-                warns.append("播客%s没配成（%s%s）：%s" % ("主声音" if not backup else "备用", kind,
+                warns.append("播客%s没配成（%s%s）：%s" % (say_who[backup], kind,
                                                     "，已花 $%.3f" % spent if spent else "", _err(out)))
             extra["播客"] = engine if pod_ok else "没配成"
             # ---- 视频旁白
@@ -1172,11 +1203,9 @@ class Voice(Step):
                 else:
                     warns.append("视频分镜或旁白没过配音前检查（不是声音的问题，换备用也没用）：" + "；".join(key_lines("\n".join(tail(out, 8)), 2))[:160])
             # 视频开关关着：一次都不试（循环不进），下面记"不配（视频：关）"
-            for attempt, backup in (((1, d["用备用"]), (2, True)) if von and not wait else ()):
-                if attempt == 2 and d["用备用"]:
-                    break
+            for attempt, backup, _, usd in (self.order(d) if von and not wait else ()):
                 t0 = time.time()
-                rc, out = c.run(self, self.vid_cmd(c, backup, 0.0 if backup else d["视频预算"]),
+                rc, out = c.run(self, self.vid_cmd(c, backup, usd),
                                 "视频旁白·%s" % ("MiMo 备用" if backup else "主声音"))
                 spent = self.spend(c, "视频旁白", c.p(VIDEO_VOICE) / "usage.json", t0)
                 if rc == 0:
@@ -1193,7 +1222,7 @@ class Voice(Step):
                 if re.search(r"旁白不合规则|超过上限|核对失败|触发词对不上|视频分镜结构不对|视频分镜不是合法|找不到视频分镜|语气不合规矩", last):
                     warns.append("视频分镜或旁白没过配音前检查（不是声音的问题，换备用也没用）：" + "；".join(key_lines(last, 2))[:160])
                     break
-                warns.append("视频旁白%s没配成（%s）：%s" % ("主声音" if not backup else "备用", kind, _err(out)))
+                warns.append("视频旁白%s没配成（%s）：%s" % (say_who[backup], kind, _err(out)))
             if von:
                 extra["视频旁白"] = vengine if vid_ok else "没配成"
                 extra["视频引擎"] = "mimo" if vengine.startswith("MiMo") else "gemini"
@@ -1215,6 +1244,10 @@ class Voice(Step):
             if n_timbre:
                 warns.append("播客有 %d 处'音色需人工听'" % n_timbre)
         pod_bad, vid_bad = extra["播客"] == "没配成", extra["视频旁白"] == "没配成"
+        if (pod_bad or vid_bad) and os.environ.get("FD_VOICE_STOP") == "1":
+            # 云端第一次做时给 1（12-28 加）：声音没配成就先停，别花一个多小时去做没有播客的网页和视频，流程马上换新通行证再来一次
+            return R(FAILED, "%s没配成，先停下，等云端流程再来一次" % "、".join(
+                x for x, y in (("播客", pod_bad), ("视频旁白", vid_bad)) if y), warns, extra)
         if pod_bad and vid_bad:
             return R(FAILED, "播客和视频旁白都没配成：这一期出数据版（网页不带音频）", warns, extra, go_on=True)
         if pod_bad:

@@ -676,17 +676,31 @@ jobs:
           EFFORT_ARGS=(); [ "$WRITE_EFFORT" != "default" ] && EFFORT_ARGS=(--effort "$WRITE_EFFORT")
           echo "写稿：claude -p --model opus ${EFFORT_ARGS[*]}"
           t0=$(date +%s)
-          set +e
-          claude -p "$PROMPT" \
-            --model opus "${EFFORT_ARGS[@]}" \
-            --permission-mode bypassPermissions \
-            --max-turns 200 \
-            --disallowedTools ScheduleWakeup \
-            --output-format stream-json --verbose \
-            > "测试版/$DAY/logs/云端_claude主会话.jsonl" \
-            2> "测试版/$DAY/logs/云端_claude主会话_stderr.log"
-          rc=$?
-          set -e
+          S="测试版/$DAY/logs/云端_claude主会话"
+          # 12-28 加：没走完第 9 步就停了，当场另开一个会话接着做一次（只一次；开始 70 分钟以内才来，免得超过这一步的时限）。
+          # Claude 不能用（登录失效、额度用完）时不来，照旧交给备用写稿。以前这种情况要等人回来手动接着跑（12-28 那天就是）
+          for try in 1 2; do
+            set +e
+            claude -p "$PROMPT" \
+              --model opus "${EFFORT_ARGS[@]}" \
+              --permission-mode bypassPermissions \
+              --max-turns 200 \
+              --disallowedTools ScheduleWakeup \
+              --output-format stream-json --verbose \
+              > "$S.jsonl" 2> "${S}_stderr.log"
+            rc=$?
+            set -e
+            if [ "$try" = 2 ] || python cloud/again.py "测试版/$DAY" --writing; then break; fi
+            if [ $(( $(date +%s) - t0 )) -gt 4200 ]; then echo "没走完，但已经过了 70 分钟，不再来一次"; break; fi
+            if [ "$rc" != "0" ]; then
+              d=0; python cloud/claude_down.py --issue "测试版/$DAY" --step 写稿 --rc "$rc" --since "$t0" --dry --stream "$S.jsonl" --stderr "${S}_stderr.log" || d=$?
+              [ "$d" = "0" ] || break
+            fi
+            echo "写稿没走完（退出码 ${rc}），另开一个会话接着做一次"
+            python cloud/release/steps_brief.py "测试版/$DAY" || true
+            mv "$S.jsonl" "${S}_第1次.jsonl"; mv "${S}_stderr.log" "${S}_stderr_第1次.log"
+            PROMPT="$PROMPT 上一个会话没走完第 9 步就停了：先运行 ./fd status 看停在哪一步、为什么，已经做好的不重做，从那里接着做完。"
+          done
           # 不在公开日志里印 Claude 最后的总结（里面有选题、稿子的字）：全过程在 logs/云端_claude主会话.jsonl，跟着文件包进私有仓库
           echo "写稿那一步结束：$(date -u '+%F %T') UTC，退出码 $rc；第 4–9 步每一步的状态："
           python cloud/release/steps_brief.py "测试版/$DAY" || true
@@ -859,6 +873,7 @@ jobs:
         if: steps.day.outputs.produce == 'true'
         continue-on-error: true
         timeout-minutes: 200
+        continue-on-error: true         # 12-28 加：没成时下面"再来一次"；两次都没成，最后一步把这次运行标红
         env:
           MIMO_API_KEY: ${{ secrets.MIMO_API_KEY }}
           MIMO_BASE_URL: ${{ secrets.MIMO_BASE_URL }}
@@ -880,6 +895,7 @@ jobs:
           # 只有正式（gemini=default）才给令牌；off、trial 这里是空的，配音程序也带着 --use-backup --budget-usd 0
           GCP_ACCESS_TOKEN: ${{ steps.day.outputs.gemini == 'default' && steps.gcp.outputs.access_token || '' }}
           FD_FW_TIMING: "1"
+          FD_VOICE_STOP: "1"              # 12-28 加：播客或视频旁白没配成就先停，交给下面"再来一次"
           # 第 10–17 步里只有导演会新画图（--skip-images 时组装不画）；remote＝叫私有仓库画（这边没有 Codex、没有 agy）
           FD_IMAGE_BACKENDS: remote
         run: |
@@ -895,6 +911,59 @@ jobs:
           rc=$?
           set -e
           echo "第 10–17 步：退出码 $rc，用了 $(( ($(date +%s) - t0) / 60 )) 分钟；详细输出在 $L"
+          python cloud/release/steps_brief.py "测试版/$DAY" || true
+          exit $rc
+
+      # 12-28 加：上一步半路停了、或者播客没配成，当场再来一次（只一次），不用等人。规则写在那个程序的开头。
+      # 小米当主声音（2027-01 起）没配成时，谷歌的一小时通行证多半过期了，这里换一张新的，改由谷歌配。
+      - name: 要不要再来一次
+        id: again
+        if: always() && steps.day.outputs.produce == 'true' && steps.produce.outcome != 'cancelled' && steps.produce.outcome != 'skipped'
+        continue-on-error: true
+        run: |
+          python cloud/again.py "测试版/$DAY" --started "$JOB_T0" ${{ steps.day.outputs.gemini == 'default' && '--google' || '' }} >> "$GITHUB_OUTPUT"
+
+      - name: 再来一次以前：换一张新的 Gemini 配音通行证
+        id: gcp2
+        if: always() && steps.again.outputs.need == 'true' && steps.day.outputs.gemini == 'default'
+        continue-on-error: true
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER || vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT || vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+          export_environment_variables: false
+
+      - name: 第 10–17 步再来一次（从没做成的那一步起）
+        id: produce2
+        if: always() && steps.again.outputs.need == 'true'
+        continue-on-error: true
+        timeout-minutes: 170
+        env:                        # 和"第 10–17 步"那一步一样，只多 FD_MIMO_MAIN、STEP，令牌换成新的
+          MIMO_API_KEY: ${{ secrets.MIMO_API_KEY }}
+          MIMO_BASE_URL: ${{ secrets.MIMO_BASE_URL }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          FD_DIRECTOR_NO_NEW_IMAGES: ${{ vars.FD_DIRECTOR_REMOTE_IMAGES == 'off' && '1' || '' }}
+          FD_REMOTE_IMAGES_TOKEN: ${{ secrets.STATE_REPO_TOKEN }}
+          FD_REMOTE_IMAGES_MAX: ${{ steps.day.outputs.test == 'true' && '1' || '' }}
+          FD_DIRECTOR_EFFORT: ${{ vars.FD_DIRECTOR_EFFORT }}
+          FD_DIRECTOR: ${{ (steps.day.outputs.review != 'true' || steps.video.outputs.off == 'true') && 'off' || '' }}
+          FD_VIDEO: ${{ steps.video.outputs.off == 'true' && 'off' || '' }}
+          GCP_ACCESS_TOKEN: ${{ steps.day.outputs.gemini == 'default' && steps.gcp2.outputs.access_token || '' }}
+          FD_FW_TIMING: "1"
+          FD_IMAGE_BACKENDS: remote
+          FD_MIMO_MAIN: ${{ steps.again.outputs.google == 'true' && '关' || '' }}
+          STEP: ${{ steps.again.outputs.step }}
+        run: |
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          L="测试版/$DAY/logs/云端_fd第10到17步_再来一次.log"
+          t0=$(date +%s)
+          set +e
+          ./fd run --date "$DAY" --from "$STEP" --redo "$STEP" --skip-images $VOICE_FLAGS $OFFLINE_FLAG > "$L" 2>&1
+          rc=$?
+          set -e
+          echo "再来一次（从第 $STEP 步）：退出码 $rc，用了 $(( ($(date +%s) - t0) / 60 )) 分钟；详细输出在 $L"
           python cloud/release/steps_brief.py "测试版/$DAY" || true
           exit $rc
 
@@ -999,7 +1068,7 @@ jobs:
       #           这一步记失败、往下走；写好的 审片结论.json 照旧交给第 9 条判，公开日志印一句提醒。
       - name: 审片备用：MiMo（Claude 审片不能用时；只许写 审片.md、审片结论.json、logs/备用审片*）
         id: review_backup
-        if: always() && steps.day.outputs.produce == 'true' && steps.produce.outcome == 'success' && steps.review.outputs.claude_down != '' && hashFiles(format('测试版/{0}/logs/fd_state.json', steps.day.outputs.day)) != ''
+        if: always() && steps.day.outputs.produce == 'true' && (steps.produce.outcome == 'success' || steps.produce2.outcome == 'success') && steps.review.outputs.claude_down != '' && hashFiles(format('测试版/{0}/logs/fd_state.json', steps.day.outputs.day)) != ''
         continue-on-error: true
         timeout-minutes: 60
         env:
@@ -1205,6 +1274,11 @@ jobs:
             sleep $((i * 10))
           done
           echo "::error::叫不动私有仓库的放行发布（3 次）：这一期没发布、也没发邮件。文件包在私有仓库发行版 run-$GITHUB_RUN_ID，到私有仓库 Actions → 放行发布 手动运行"; exit 1
+
+      - name: 第 10–17 步两次都没成时，把这次运行标红
+        if: always() && steps.produce.outcome == 'failure' && steps.produce2.outcome != 'success'
+        run: |
+          echo "::error::第 10–17 步没做成（再来一次：${{ steps.produce2.outcome || '没来' }}）；原因在 logs/，跟着文件包进私有仓库"; exit 1
 
   # ---- 收尾：认领了、但 issue 那一段没成功时，看第 4 步开始了没有 ----
   # 没开始（第 1–3 步或装环境出错、排队时被取消）：还没用 Claude、没花钱，把标签删掉，今天下一个时刻再试。

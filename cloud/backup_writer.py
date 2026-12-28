@@ -8,7 +8,8 @@ fd 要的那几样文件，再接着跑。fd 自己的检查和"第一次没过�
 
   第 4 步 选题      → 02_选题/最终选题.json（MiMo；提示和 run_mimo.py 的选题同一份，见 run_mimo.select_inputs）
                      ＋ 02_选题/选题说明.md（程序照 JSON 整理，不另调模型）
-  第 5 步 事件卡    → fd 自己调 MiMo（run_mimo.py cards），这里不管；fd 说失败就停下
+  第 5 步 事件卡    → fd 自己调 MiMo（run_mimo.py cards），这里不管；fd 说失败就停下；
+                     MiMo 的内容审查不肯做的那几条（03_事件卡/被拒.json），从选题里拿掉接着做（12-28 加，见 on_cards）
   第 6 步 写稿      → 播客稿、网页稿 JSON、视频分镜 JSON，各一次 MiMo 调用（指令按 EDITIONS[版别]["指令"]）
   第 7 步 稿子检查  → 没过：把问题清单交回 MiMo 改涉及的那几份（这一步最多一轮）
   第 8 步 独立审读  → 另起一次 MiMo 调用（不带写稿的对话），程序把回答写成 审读意见.md，第一行"必须改：N"按条数数
@@ -1052,7 +1053,7 @@ class Driver:
                     raise Stop("fd 第 %d 步失败（备用写稿不修程序出的错）" % no)
                 if rec.get("状态") != WAITING:
                     raise Stop("fd 停在第 %d 步，状态是 %s" % (no, rec.get("状态")))
-                handler = {4: self.on_select, 6: self.on_write, 7: self.on_check, 8: self.on_review, 9: self.on_revise}.get(no)
+                handler = {4: self.on_select, 5: self.on_cards, 6: self.on_write, 7: self.on_check, 8: self.on_review, 9: self.on_revise}.get(no)
                 if not handler:
                     raise Stop("fd 停在第 %d 步等人，这一步不归备用写稿" % no)
                 handler(rec)
@@ -1101,8 +1102,35 @@ class Driver:
             if not probs:
                 raise Stop("fd 停在选题，但没给出要改的问题")
             self.bump("select_fix", "选题自查 %d 处，交回 MiMo 改" % len(probs))
+            if self.rec.get("拿掉的新闻"):
+                probs = probs + ["这几条做不了事件卡，不要再选回来：" + "、".join(self.rec["拿掉的新闻"])]
             lu = self._json_call(4, "选题_交回改", system, select_fix_task(user, lp.read_text(encoding="utf-8"), probs),
                                  MAX_OUT["select"], 0.3)
+        write_json(lp, lu)
+        write_text(self.iss.p("02_选题/选题说明.md"), lineup_note(lu))
+
+    # -- 第 5 步
+    def on_cards(self, rec):
+        """MiMo 的内容审查不肯做的新闻：Claude 写稿那天由会话补卡，这里没有人能补，就从选题里拿掉，别让整期停下（2026-12-28 加）。
+        拿掉以后 fd 会重查选题，条数、主线不合规矩时照旧交回 MiMo 改一次。周末那一题的专题卡、唯一的头条不能拿，停下等人。"""
+        bad = [x for x in read_json(self.iss.p("03_事件卡/被拒.json"), []) or [] if x]
+        if not bad:
+            raise Stop("fd 停在事件卡等人，但没写哪几张被拒")
+        if self.count("cards_drop") >= 2:
+            raise Stop("已经拿掉过两轮被拒的新闻，还有 %d 条被拒，停下等人" % len(bad))
+        lp = self.iss.p(LINEUP)
+        lu = read_json(lp, {}) or {}
+        if lu.get("deep") and ((lu["deep"] or {}).get("card_id") or "D1") in bad:
+            raise Stop("周末那一题的专题卡被 MiMo 拒了，拿不掉，停下等人")
+        for k in ("hot", "brief", "flash", "teaser"):
+            if isinstance(lu.get(k), list):
+                lu[k] = [x for x in lu[k] if x.get("event_id") not in bad]
+        if not lu.get("hot"):
+            raise Stop("头条全被 MiMo 拒了，拿不掉，停下等人")
+        if isinstance(lu.get("cn_intl_pairs"), list):
+            lu["cn_intl_pairs"] = [p for p in lu["cn_intl_pairs"] if not {p.get("intl_event_id"), p.get("cn_event_id")} & set(bad)]
+        self.rec["拿掉的新闻"] = list(dict.fromkeys((self.rec.get("拿掉的新闻") or []) + bad))
+        self.bump("cards_drop", "MiMo 不肯做 %d 条，从选题里拿掉" % len(bad))
         write_json(lp, lu)
         write_text(self.iss.p("02_选题/选题说明.md"), lineup_note(lu))
 

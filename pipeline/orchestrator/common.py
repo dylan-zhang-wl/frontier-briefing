@@ -344,6 +344,24 @@ NARR_WAIT = "等导演写好再录（第一遍不录，省钱）"
 SILENT_NOTE = "无声样片"           # site/tools/video3_preview.py 写在 video3_media.json 的 sync.note 开头
 
 
+MIMO_MAIN_KEY = "小米当主声音"
+
+
+def mimo_main(day):
+    """这一期是不是用小米（MiMo 复刻）当主声音 → (是不是, 一句话)。2026-12-28 用户定：1 月起整期用小米，谷歌只在小米没配成时接应。
+    fd_开关.json"小米当主声音"写日期（YYYY-MM-DD，从那天那一期起）、"开"或"关"；没写、认不出按关。环境变量 FD_MIMO_MAIN 优先。"""
+    v, src = str(os.environ.get("FD_MIMO_MAIN") or "").strip(), "环境变量 FD_MIMO_MAIN"
+    if not v:
+        src = "fd_开关.json"
+        try:
+            v = str(json.loads(SWITCH_FILE.read_text(encoding="utf-8")).get(MIMO_MAIN_KEY) or "").strip()
+        except (OSError, ValueError, AttributeError):
+            v = ""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        return str(day) >= v, "小米当主声音，从 %s 那一期起（%s）" % (v, src)
+    return v.lower() in _ON, "小米当主声音（%s 写着“%s”）" % (src, v or "没写")
+
+
 def narration_wait_switch():
     """返回 (开着没有, 从哪来的一句话)。默认关。"""
     return _switch_off_default("FD_NARRATION_WAIT", NARR_WAIT_KEY)

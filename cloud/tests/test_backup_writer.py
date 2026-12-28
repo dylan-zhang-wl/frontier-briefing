@@ -339,6 +339,27 @@ class DriverLoop(unittest.TestCase):
             self.assertEqual(len(chat.got), 2)
             self.assertIn("主线 S2 只挂了 1 条", chat.got[1]["user"])
 
+    def dropped(self, lineup, refused, script):
+        with tempfile.TemporaryDirectory() as t:
+            iss = make_issue(t)
+            BW.write_json(iss.p(BW.LINEUP), lineup)
+            iss.p("03_事件卡").mkdir(exist_ok=True)
+            BW.write_json(iss.p("03_事件卡/被拒.json"), refused)
+            d, fd = self.driver(iss, FakeChat([]), script)
+            return d.run(), BW.read_json(iss.p(BW.LINEUP), {}), d
+
+    def test_refused_story_is_dropped(self):
+        """备用写稿那天 MiMo 不肯做的新闻：从选题里拿掉接着做，不让整期停下（12-28 加）。"""
+        ev = lambda *a: [{"event_id": x} for x in a]          # noqa: E731
+        lu = {"hot": ev("E1", "E2"), "brief": ev("E3"), "flash": [], "cn_intl_pairs": [{"intl_event_id": "E2", "cn_event_id": "E3"}]}
+        go = [(2, 5, BW.WAITING, None, None), (0, None, None, None, None)]
+        rc, got, d = self.dropped(lu, ["E2"], go)
+        self.assertEqual((rc, got["hot"], got["brief"], got["cn_intl_pairs"], d.rec["拿掉的新闻"]), (0, ev("E1"), ev("E3"), [], ["E2"]))
+        self.assertEqual(self.dropped(lu, ["E1", "E2"], go)[0], 2)                    # 头条全没了：停下等人
+        self.assertEqual(self.dropped(dict(lu, deep={"card_id": "D1"}), ["D1"], go)[0], 2)
+        self.assertEqual(self.dropped(lu, [], go)[0], 2)
+        self.assertEqual(self.dropped(lu, ["E3"], [go[0]] * 3)[0], 2)                # 最多拿两轮
+
     def test_fd_failure_stops_without_calls(self):
         with tempfile.TemporaryDirectory() as t:
             iss = make_issue(t, with_input=False)
