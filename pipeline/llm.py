@@ -38,6 +38,10 @@ def load_local_env(wanted_keys=("MIMO_API_KEY", "MIMO_BASE_URL")):
     return {k: bool(os.environ.get(k)) for k in wanted_keys}
 
 
+class ContentFiltered(RuntimeError):
+    """MiMo 自己的内容审查不肯处理这份材料（finish_reason 是 content_filter）。同一份材料时过时不过，所以和别的错分开。"""
+
+
 def _hide(text):
     key = os.environ.get("MIMO_API_KEY", "")
     return text.replace(key, "<已隐藏>") if key else text
@@ -67,7 +71,7 @@ def chat(model, system, user, max_tokens=8000, temperature=0.3, timeout=600, ret
                 data = json.loads(r.read().decode("utf-8"))
             ch = data["choices"][0]
             if ch.get("finish_reason") == "content_filter":
-                raise RuntimeError("MiMo 内容过滤，拒绝生成")
+                raise ContentFiltered("MiMo 内容过滤，拒绝生成")
             return {"content": (ch["message"].get("content") or "").strip(),
                     "usage": data.get("usage", {}), "seconds": round(time.time() - t0, 1),
                     "model": model, "finish": ch.get("finish_reason")}

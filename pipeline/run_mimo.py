@@ -584,12 +584,44 @@ def build_materials(e):
     return mats
 
 
+FILTER_TRIES = 3         # MiMo 的内容审查不肯做一张卡时一共问几次
+HAND = "会话补卡"         # 03_事件卡/会话补卡/<编号>.json：MiMo 不肯做的卡，由写稿的会话照同一份指令补
+REFUSED = "被拒.json"     # 03_事件卡/被拒.json：还缺哪几张
+NEED_HAND = 3            # cards 的退出码：别的卡都做好存下了，只差 MiMo 不肯做的
+
+
+def ask_card(user, max_tokens):
+    """要一张卡；被内容审查拒绝就再问（2026-12-28 加：芯片出口法案那条，同一份材料 5 次里过 1 次）。"""
+    for n in range(1, FILTER_TRIES + 1):
+        try:
+            return llm.chat_json(llm.PRO, system_prompt("事件卡.md"), user, max_tokens=max_tokens, temperature=0.2)
+        except llm.ContentFiltered:
+            if n == FILTER_TRIES:
+                raise
+
+
+def hand_card(cid):
+    """会话补的卡；没有、读不出、没有 facts 都算还缺。原文片段由 recheck 逐字核对，和 MiMo 做的卡一样。"""
+    f = RUN / "03_事件卡" / HAND / f"{cid}.json"
+    if not f.exists():
+        return None
+    try:
+        card = json.loads(f.read_text(encoding="utf-8"))
+    except ValueError as x:
+        print(f"  注意：{HAND}/{cid}.json 不是合法的 JSON（{x.__class__.__name__}），当作还没补")
+        return None
+    if not isinstance(card, dict) or not isinstance(card.get("facts"), list):
+        print(f"  注意：{HAND}/{cid}.json 里没有 facts，当作还没补")
+        return None
+    return {**card, "event_id": cid, "_made_by": HAND}
+
+
 def card_for(e):
     mats = build_materials(e)
     save(RUN / "03_事件卡" / "材料" / f"{eid(e)}.json", mats)
     user = DATE_LINE + f"\n\n事件 ID：{eid(e)}\n\n材料（JSON）：\n" + json.dumps(mats, ensure_ascii=False)
     t0 = time.time()
-    obj, r = llm.chat_json(llm.PRO, system_prompt("事件卡.md"), user, max_tokens=16000, temperature=0.2)
+    obj, r = ask_card(user, 16000)
     obj["event_id"] = eid(e)
     r["seconds"] = round(time.time() - t0, 1)
     return obj, mats, r
@@ -671,7 +703,7 @@ def deep_card(lineup, redo=False):
     user = (DATE_LINE + f"\n\n事件 ID：{cid}\n\n{note}\n话题：{deep.get('title_zh', '')}\n\n材料（JSON）：\n"
             + json.dumps(mats, ensure_ascii=False))
     t0 = time.time()
-    obj, r = llm.chat_json(llm.PRO, system_prompt("事件卡.md"), user, max_tokens=24000, temperature=0.2)
+    obj, r = ask_card(user, 24000)
     obj["event_id"] = cid
     r["seconds"] = round(time.time() - t0, 1)
     return cid, obj, r
@@ -689,30 +721,56 @@ def cards(lineup_file, redo=()):
     for i in redo:                                       # 重做：删卡、删材料，重新取原文
         done.pop(i, None)
         (RUN / "03_事件卡" / "材料" / f"{i}.json").unlink(missing_ok=True)
+    deep = lineup.get("deep") or {}
+    for i in want + ([deep.get("card_id") or "D1"] if deep else []):
+        if i not in done and i not in redo and hand_card(i):
+            done[i] = hand_card(i)
+            print(f"  {i}：用会话补的卡")
     todo = [by_id[i] for i in want if i not in done]      # 已做过的事件卡不重做
     print(f"  选题共 {len(want)} 条，已有 {len(want) - len(todo)} 张，这次要做 {len(todo)} 张")
-    new = {}
+    new, refused, broke = {}, [], None
     usage_file = RUN / "03_事件卡" / "mimo_用量.json"
     usage = load_json(usage_file, {"model": llm.PRO, "cards": {}})
     with ThreadPoolExecutor(max_workers=3) as ex:
-        for e, (card, mats, r) in zip(todo, ex.map(card_for, todo)):
+        for e, job in [(e, ex.submit(card_for, e)) for e in todo]:
+            try:
+                card, _, r = job.result()
+            except llm.ContentFiltered:                  # 12-28 加：一张被拒，别的照样留下
+                refused.append(eid(e))
+                continue
+            except Exception as x:                       # 别的错：先存下做好的再报，重跑只补没做成的
+                broke = broke or x
+                continue
             new[eid(e)] = card
             usage["cards"][eid(e)] = {"usage": r["usage"], "seconds": r["seconds"],
                                       "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
-    results = [done.get(i) or new[i] for i in want]
-    deep = lineup.get("deep") or {}
-    if deep and new:                                     # 12-27 加：先存下普通卡，专题卡没成时重跑这一步只补专题卡
-        save(old_file, results + [c for i, c in done.items() if i not in want])
+    results = [done.get(i) or new[i] for i in want if i in done or i in new]
+
+    def keep():
+        save(old_file, results + [c for i, c in done.items() if i not in want and c not in results])
         save(usage_file, usage)
+    if (deep and new) or refused or broke:               # 12-27 加：先存下普通卡，专题卡没成时重跑这一步只补专题卡
+        keep()
+    if broke:
+        raise broke
     if deep:                                             # 周末那一题的专题卡（已做过就不重做，--redo D1 重做）
         cid = deep.get("card_id") or "D1"
         if cid in done and cid not in redo:
             results.append(done[cid])
         else:
-            cid, card, r = deep_card(lineup, redo=cid in redo)
-            results.append(card)
-            usage["cards"][cid] = {"usage": r["usage"], "seconds": r["seconds"],
-                                   "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            try:
+                cid, card, r = deep_card(lineup, redo=cid in redo)
+            except llm.ContentFiltered:
+                refused.append(cid)
+            else:
+                results.append(card)
+                usage["cards"][cid] = {"usage": r["usage"], "seconds": r["seconds"],
+                                       "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    save(RUN / "03_事件卡" / REFUSED, refused)
+    if refused:
+        keep()
+        print(f"  MiMo 问了 {FILTER_TRIES} 次都不肯做：{'、'.join(refused)}；其余 {len(results)} 张已存下")
+        raise SystemExit(NEED_HAND)
     tot = {}
     for v in usage["cards"].values():
         for k, n in (v.get("usage") or {}).items():
