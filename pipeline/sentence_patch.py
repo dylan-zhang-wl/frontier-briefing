@@ -128,6 +128,12 @@ def error_units(units, qc, spoken):
     return bad
 
 
+def latin_in(units, qc, spoken, a, z):
+    """第 a–z 句（下标，含两头）里有几处英文名没念准。"""
+    own = _owner(units, spoken, Q.tokens) or []
+    return sum(1 for x in qc.get("英文读音") or [] if x["起"] < len(own) and a <= own[x["起"]] <= z)
+
+
 def read_wav(path):
     with wave.open(str(path)) as w:
         if w.getsampwidth() != 2 or w.getnchannels() != 1 or w.getframerate() != SR:

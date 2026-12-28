@@ -181,7 +181,8 @@ class Series(Base):
 
     def test_mimo_too(self):
         """12-28 起 MiMo 备用也只补念错的句子（原来整块重录）。"""
-        with mock.patch.object(tts._Taker, "total", 1), mock.patch.object(tts, "MIMO_STEP_S", 1e9):
+        with mock.patch.object(tts._Taker, "total", 1), mock.patch.object(tts, "MIMO_STEP_S", 1e9), \
+                mock.patch.object(tts._Taker, "prefetch", lambda self, jobs: None):
             self.run_series(bad_first, engine="mimo")
         self.assertEqual(self.e.texts, [TEXT, "这家公司花了五千五百元买芯片。"])
 

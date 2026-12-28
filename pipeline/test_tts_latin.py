@@ -110,12 +110,15 @@ QUOTED = NAMED.replace("Anthropic", "“Anthropic”")
 WRONG = ("“Anthropic”", "Enterapixel")
 
 
+NO_AHEAD = lambda self, jobs: None      # noqa: E731  假引擎按第几次调用给结果，不能几条一起录
+
+
 class Retakes(T.Base):
     """MiMo：只补念错英文的那一句；补不成就多录几次；时间过了回到老规矩。Gemini 一律照旧。"""
 
     def go(self, script, engine="mimo", after=0.0, patching=True):      # after：当作已经录了很久
         with mock.patch.object(T, "TEXT", NAMED), mock.patch.object(tts, "MIMO_STEP_S", -1 if after else 1e9), \
-                mock.patch.object(tts._Taker, "total", 3):
+                mock.patch.object(tts._Taker, "total", 3), mock.patch.object(tts._Taker, "prefetch", NO_AHEAD):
             return self.run_series(script, engine=engine, patching=patching)
 
     def test_patch_the_sentence(self):
@@ -130,6 +133,40 @@ class Retakes(T.Base):
         _, best, _ = self.go(slow)
         self.assertGreater(best["句子补录"]["换了"][0]["变速倍数"], 1.1)
         self.assertEqual(best["句子补录"]["换了"][0]["录了几次"], 1)
+
+    def test_two_names_in_one_sentence(self):
+        """一句里两个名字都念错，补录时怎么都只念准一个：用念准一个的那条，不整个作废。"""
+        two = NAMED.replace("花钱买了芯片", "和 Hugging Face 花钱买了芯片")
+        def say(n, t):      # noqa: E306
+            t = t.replace("“Hugging Face”", "哈根")
+            return {"say": t.replace(*WRONG) if n == 0 else t}
+        with mock.patch.object(T, "TEXT", two), mock.patch.object(tts, "MIMO_STEP_S", 1e9), mock.patch.object(tts._Taker, "total", 3), \
+                mock.patch.object(tts._Taker, "prefetch", NO_AHEAD):
+            self.after = two.replace("Hugging Face", "哈根")
+            _, best, _ = self.run_series(say, engine="mimo")
+        self.assertEqual([x["原稿"] for x in best["qc"]["英文读音"]], ["hugging face"])
+
+    def test_prefetch(self):
+        """几条一起先录好，轮到时直接拿、仍算新录的；有一条出错不连累别的，轮到它再单独录。"""
+        e = T.Engine()
+        real = e.synthesize
+        def flaky(text, *a, **k):      # noqa: E306
+            if "乙" in text and not flaky.done:
+                flaky.done = True
+                raise tts.E.TTSError("忙")
+            return real(text, *a, **k)
+        flaky.done, e.synthesize, self.e = False, flaky, e
+        cfg = tts.VoiceConfig("mimo")
+        tk = tts._Taker(tts.Ledger(0), False, False, 1, lambda *_: None, T.GATE)
+        tk.engine = e
+        tk.prefetch([(cfg, x, 0) for x in ("甲句。", "乙句。", "丙句。")])
+        self.assertEqual(sorted(e.texts), ["丙句。", "甲句。"])
+        for x in ("甲句。", "乙句。", "丙句。"):
+            self.assertTrue(tk._clip(cfg, x, 2.0, 0, "", 1)[2]["本次新调用"])
+        self.assertEqual(sorted(e.texts), ["丙句。", "乙句。", "甲句。"])
+        g = tts.VoiceConfig("gemini", voice="v", style="s")
+        tk.prefetch([(g, x, 0) for x in ("一。", "二。")])            # Gemini 要花钱，不先录
+        self.assertEqual(len(e.texts), 3)
 
     def test_time_left(self):
         """后面还剩很多块、每条又慢，就不多录；只剩几块了还可以。没说一共几块（视频旁白）不多录。"""
@@ -167,7 +204,7 @@ class Retakes(T.Base):
             t = t.replace("“SOCRadar”", "echo")
             return {"say": t.replace(*WRONG)} if n == 0 else {"say": t}
         with mock.patch.object(T, "TEXT", two), mock.patch.object(tts, "MIMO_STEP_S", 1e9), mock.patch.object(tts._Taker, "total", 3), \
-                mock.patch.object(SP, "MIN_GROUP_S", 1.0):
+                mock.patch.object(tts._Taker, "prefetch", NO_AHEAD), mock.patch.object(SP, "MIN_GROUP_S", 1.0):
             self.after = two.replace("“", "").replace("”", "").replace("SOCRadar", "echo")
             _, best, _ = self.run_series(say, engine="mimo")
         self.assertIn("句子补录", best)
@@ -177,7 +214,8 @@ class Retakes(T.Base):
     def test_rare_names_stop_early(self):
         """生僻名字听写本来就常拼不出来：补录两次、整块重录一次就算了。"""
         rare = NAMED.replace("Anthropic", "SOCRadar")
-        with mock.patch.object(T, "TEXT", rare), mock.patch.object(tts, "MIMO_STEP_S", 1e9), mock.patch.object(tts._Taker, "total", 3):
+        with mock.patch.object(T, "TEXT", rare), mock.patch.object(tts, "MIMO_STEP_S", 1e9), mock.patch.object(tts._Taker, "total", 3), \
+                mock.patch.object(tts._Taker, "prefetch", NO_AHEAD):
             _, best, _ = self.run_series(lambda n, t: {"say": t.replace("“SOCRadar”", "echo")}, engine="mimo")
         self.assertTrue(Q.rare_only(best["qc"]))
         self.assertEqual([len(t) > 30 for t in self.e.texts].count(True), 2)

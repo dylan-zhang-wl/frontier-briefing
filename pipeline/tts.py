@@ -77,7 +77,7 @@ MiMo 的行内标记（如"（轻笑）""（温柔 活泼）"，括号里只有�
       语速和参考差超过一成在 qc.json 里标出来。阈值在档案的"音高把关"里；--pitch-ref off 关掉、给数字就用那个 Hz。
       档案里没有的声音（试音用的新声音）不把关。为音高重录受 --budget-usd 约束：预算不够就不再录，不报错。
 MiMo 备用声音念英文名（12-28 加，只管 engine=mimo，没有开关）：送去的英文名加中文引号（quote_names）；对稿多一道"英文读音"
-      （tts_qc.latin_misreads）；念错的先只补录那一句（sentence_patch，和 Gemini 同一个开关），补不成再整块重录。MiMo 不花钱但慢：
+      （tts_qc.latin_misreads）；念错的先只补录那一句（sentence_patch，和 Gemini 同一个开关），补不成再整块重录。MiMo 不花钱但慢：同时录 MIMO_WORKERS（4）条（prefetch）；
       时间装得下（MIMO_STEP_S）才补句子、每块最多重录 tts_qc.MIMO_RETAKES（4）次，装不下就照旧。都试过还没念准的写进
       "英文读音（请你耳听）"，不标"需人工复听"。
 音色把关（11-01 加，默认开，--no-timbre-gate 关）：每块的每一条量"音色指纹"，和这个声音的档案比（pipeline/voice_print.py，
@@ -121,6 +121,7 @@ import subprocess
 import sys
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -164,6 +165,7 @@ HAN = r"[\u3400-\u9fff]"
 MIMO_STEP_S = 4500           # 用 MiMo 时（12-28 加）：总调度给配音这条命令 5400 秒，留 15 分钟拼接和别的检查。已用的时间＋后面各块按每块两条算
                              # 还装得进 4500 秒，才补录句子、每块多重录几次（tts_qc.MIMO_RETAKES）；装不进就回到老规矩
 MIMO_CLIP_S = 150            # 还没量到时，一条 MiMo 连对稿按多少秒算（云端 11-29 合成平均 120 秒）
+MIMO_WORKERS = 4             # MiMo 同时录几条（12-28 加）：慢在排队等，几条一起等
 STARTED = time.monotonic()   # 这个进程什么时候开始的
 GEMINI_ENGINES = ("gemini", "gemini-api")   # gemini：Vertex（现行配音走 frontier-daily 项目）；gemini-api：主账号 AI Studio 密钥
 
@@ -1026,6 +1028,7 @@ class _Taker:
         self.calls = []
         self.patching = patching          # 只重录念错的句子（12-20）：只有单人播客（tts.py 命令行）开
         self.patched = set()              # 花钱补过句子的块，每块最多补一轮：补不成就照旧整块重录，不来回花钱
+        self.ahead = {}                   # 先一起录好的（_prefetch）：{内容指纹: 平均一条用了几秒}
         self.mimo, self.walls = False, []      # 12-28：MiMo 查英文读音、多重录几次（看时间）；walls：每条新录的连对稿用了几秒
 
     total = None                          # 一共几块；只有单人播客（make_episode）写，别处不多录
@@ -1038,16 +1041,49 @@ class _Taker:
         clip = sum(self.walls) / len(self.walls) if len(self.walls) >= 3 else MIMO_CLIP_S
         return time.monotonic() - STARTED + max(0, self.total - self.at) * 2 * clip < MIMO_STEP_S
 
+    def prefetch(self, jobs):
+        """MiMo：[(配置, 文字, 第几条)] 几条一起先录好、放进缓存，轮到时 _clip 直接拿。录不成的不管，轮到它再照旧单独录（那时才报错）。"""
+        todo = {}
+        for cfg, text, t in jobs:
+            key = _key(cfg, text, t)
+            if cfg.engine == "mimo" and not self.fresh and not (CACHE / "chunks" / f"{key}.json").exists():
+                todo[key] = (cfg, text)
+        if len(todo) < 2:
+            return
+        self.engine = self.engine or _engine(next(iter(todo.values()))[0])
+
+        def go(item):
+            key, (cfg, text) = item
+            try:
+                wav, usage = _synth(self.engine, cfg, text)
+            except E.TTSError:
+                return None
+            self._keep(key, wav, usage)
+            return key
+        t0 = time.monotonic()
+        with ThreadPoolExecutor(MIMO_WORKERS) as ex:
+            got = [k for k in ex.map(go, todo.items()) if k]
+        self.ahead.update({k: (time.monotonic() - t0) / len(got) for k in got})
+        self.log(f"    同时录 {len(todo)} 条：成了 {len(got)} 条，用时 {time.monotonic() - t0:.0f} 秒")
+
+    @staticmethod
+    def _keep(key, wav, usage):
+        usage["生成于"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+        (CACHE / "chunks" / f"{key}.wav").write_bytes(wav)
+        (CACHE / "chunks" / f"{key}.json").write_text(json.dumps(usage, ensure_ascii=False, indent=1), encoding="utf-8")
+
     def _more(self, usual):
         """最多重录几次：MiMo 不花钱，时间还早就按 MIMO_RETAKES；Gemini 和时间紧了的照旧。"""
         return max(usual, Q.MIMO_RETAKES) if self._early() else usual
 
     def one(self, cfg, text, est, t, tag, block, measure=None, soft=False):
         t0 = time.monotonic()
+        if t and self._early():               # 重录时两条一起录，第二条多半用得上
+            self.prefetch([(cfg, text, t), (cfg, text, t + 1)])
         got = self._clip(cfg, text, est, t, tag, block, soft)
         tk = got and self._judge(*got, text, est, t, measure)
         if got and got[2].get("本次新调用"):
-            self.walls.append(time.monotonic() - t0)
+            self.walls.append(time.monotonic() - t0 + self.ahead.get(got[0], 0))
         return tk
 
     def _clip(self, cfg, text, est, t, tag, block, soft=False, mark=None):
@@ -1062,9 +1098,9 @@ class _Taker:
         raw = CACHE / "chunks" / f"{key}.wav"
         meta_p = CACHE / "chunks" / f"{key}.json"
         if raw.exists() and meta_p.exists() and not self.fresh:
-            usage = dict(json.loads(meta_p.read_text(encoding="utf-8")), 本次新调用=False)
+            usage = dict(json.loads(meta_p.read_text(encoding="utf-8")), 本次新调用=key in self.ahead)
             raw.touch()                     # 记下"最近用过"，免得被 prune_cache 清掉
-            self.log(f"    第{t + 1}条：复用缓存（{usage['seconds_audio']:.1f} 秒）")
+            self.log(f"    第{t + 1}条：{'已先录好' if key in self.ahead else '复用缓存'}（{usage['seconds_audio']:.1f} 秒）")
         else:
             try:
                 self.ledger.check(_est_cost(cfg, {"text": text, "est_seconds": est}), f"{tag} ")
@@ -1074,9 +1110,7 @@ class _Taker:
                 raise
             self.engine = self.engine or _engine(cfg)
             wav, usage = _synth(self.engine, cfg, text)
-            usage["生成于"] = datetime.now().strftime("%Y-%m-%d %H:%M")
-            raw.write_bytes(wav)
-            meta_p.write_text(json.dumps(usage, ensure_ascii=False, indent=1), encoding="utf-8")
+            self._keep(key, wav, usage)
             self.ledger.add(usage.get("cost_usd"))
             usage = dict(usage, 本次新调用=True)
             self.log(f"    第{t + 1}条：{usage['seconds_audio']:.1f} 秒，用时 {usage['seconds_wall']:.0f} 秒"
@@ -1171,10 +1205,14 @@ class _Taker:
             pest, best, n, why = est_seconds(piece), None, 0, ""
             old = SP.region(x, span)
             near = [SP.region(x, (ends[k], ends[k + 1])) if 0 <= k < len(units) else None for k in (a - 1, z + 1)]
-            for k in range(SP.RARE_TRIES if Q.rare_only(base["qc"]) else SP.FREE_TRIES if self.mimo else SP.TRIES):
+            had, near_miss = SP.latin_in(units, base["qc"], spoken, a, z), None
+            tries = SP.RARE_TRIES if Q.rare_only(base["qc"]) else SP.FREE_TRIES if self.mimo else SP.TRIES
+            for k in range(tries):
                 if self.mimo and not self._early():
                     why = "时间紧，不补了"
                     break
+                if self.mimo and k % 3 == 0:
+                    self.prefetch([(cfg, piece, i) for i in range(k, min(tries, k + 3))])
                 got = self._clip(cfg, piece, pest, k, tag, block, soft=True, mark={"句子补录": f"{a + 1}–{z + 1} 句"})
                 if got is None:
                     why = "预算不够"
@@ -1190,6 +1228,9 @@ class _Taker:
                     j = self._judge(*got, piece, pest, k, measure)
                     if j["qc"].get("需重录"):
                         good, rec["不合适"] = False, "还念错：" + "；".join(j["qc"]["原因"])[:160]
+                        left = len(j["qc"].get("英文读音") or [])
+                        if left < had and not Q.needs_listen(j["qc"]) and not timbre_failed(j) and (near_miss is None or left < near_miss[0]):
+                            near_miss = (left, rec, y)      # 一句里两个名字，念准了一个：没有全对的就用它
                     elif timbre_failed(j):
                         good, rec["不合适"] = False, "音色不像"
                 if good and (best is None or SP.misfit(rec) < SP.misfit(best[0])):
@@ -1197,6 +1238,8 @@ class _Taker:
                     break
                 why = rec.get("不合适", why)
                 self.log(f"    补第 {a + 1}–{z + 1} 句，第{k + 1}次：{why}")
+            if best is None and near_miss:
+                best = near_miss[1:]
             if best is None:
                 fails.append(f"第 {a + 1}–{z + 1} 句补了 {n} 次没成（{why}）")
                 if self.mimo and len(groups) > 1:      # MiMo：补好几处算几处，没补成的留原样
@@ -1753,6 +1796,8 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
         log(f"  音色把关：和 {chk.voice} 的档案比，每条低于 {chk.gate['段重录线']:g} 重录（和音高共用最多再录 {gate['最多再录']} 次），"
             f"低于 {chk.gate['段提醒线']:g} 提醒")
 
+    if cfg.engine == "mimo":              # 12-28：各块的第 1 条先一起录好
+        taker.prefetch([(chunk_cfg(ch), ch["text"], 0) for ch in chunks])
     for ch in chunks:
         tag = f"块{ch['index'] + 1}/{len(chunks)}"
         log(f"  {tag}【{ch['chapter_title'] or '正文'}】{ch['chars']} 字，估计 {ch['est_seconds']:.0f} 秒")
