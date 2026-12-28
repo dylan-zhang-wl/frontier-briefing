@@ -82,7 +82,7 @@ class Reserve(unittest.TestCase):
         self.assertFalse(self.main("开", offline=True)[0]["接应"]["能用"])
         self.assertEqual([m for m, _ in self.main("开", month=9.8)[1]], [True])
 
-    def run_voice(self, ok, main="开", stop=""):
+    def run_voice(self, ok, main="开", stop="", first=""):
         """真走一遍第 11 步（配音程序换成假的）。ok：哪种声音配得成。返回 (结果, 依次试了谁)。"""
         c = self.ctx(0.0)
         root, tried = Path(self.t.name) / "期", []
@@ -91,7 +91,7 @@ class Reserve(unittest.TestCase):
         c.again, c.state = (lambda: "fd"), types.SimpleNamespace(step=lambda k: {})
         c.run = lambda s_, cmd, label: (tried.append(label), (0, "") if cmd in ok else (1, "Error: 不行"))[1]
         v = type(self.voice)
-        with mock.patch.dict("os.environ", {"FD_MIMO_MAIN": main, "FD_VOICE_STOP": stop}), \
+        with mock.patch.dict("os.environ", {"FD_MIMO_MAIN": main, "FD_VOICE_STOP": stop, "FD_VOICE_FIRST": first}), \
                 mock.patch.object(v, "estimate", lambda s_, c_: {"播客": 0.5, "视频": 0.05}), \
                 mock.patch.object(v, "pod_cmd", lambda s_, c_, b, usd, l: ("小米" if b else "谷歌")), \
                 mock.patch.object(v, "vid_cmd", lambda s_, c_, b, usd: ("小米" if b else "谷歌")), \
@@ -106,6 +106,10 @@ class Reserve(unittest.TestCase):
         self.assertIn("播客小米没配成", r.warns[0])
         self.assertEqual(self.run_voice({"小米"})[1], ["MiMo 备用"])
         self.assertEqual(self.run_voice({"小米"}, main="关")[1], ["主声音", "MiMo 备用"])                  # 12 月照旧
+        # 云端再来一次：谷歌先来，还不成再用小米；都算"小米当主声音"的日子，放行第 4 条不会当成出错换备用
+        for ok, want in (({"谷歌"}, ["主声音"]), ({"小米"}, ["主声音", "MiMo 备用"])):
+            r, tried = self.run_voice(ok, first="google")
+            self.assertEqual((tried, r.extra["决定"]["小米主声音"]), (want, True))
         r, _ = self.run_voice(set(), stop="1")
         self.assertEqual((r.status, r.extra["播客"], bool(r.go_on)), (common.FAILED, "没配成", False))       # 云端第一次：先停
         self.assertTrue(self.run_voice(set())[0].go_on)                                                  # 再来那次：照旧出数据版

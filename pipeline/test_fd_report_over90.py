@@ -87,6 +87,16 @@ class Over90(unittest.TestCase):
             line = self.money_line(self.ctx(d, {"voice": backup_voice()}))
         self.assertTrue(line.endswith(USED), line)
 
+    def test_mimo_is_main(self):
+        """2027-01 起小米是主声音：报告不再说"改走备用"；谷歌接应的那天写明（审片说明按这几个字认）。"""
+        for pod, want in (("MiMo 备用", "- 声音：小米（主声音）。"), ("主声音", "这一期播客由谷歌接应"), ("没配成", "这一期没有播客")):
+            v = backup_voice()
+            v["附加"].update({"播客": pod, "决定": {"用备用": True, "小米主声音": True, "原因": "小米当主声音"}})
+            with tempfile.TemporaryDirectory() as d:
+                text = report.write(self.ctx(d, {"voice": v}), {"停在": None, "原因": ""}, 1, 17).read_text(encoding="utf-8")
+            self.assertIn(want, text)
+            self.assertNotIn("改走", text)
+
     def test_1128_no_voice_step(self):
         """11-28 周六：只跑到第 3 步，没有第 11 步的记录 → 这句不写。"""
         with tempfile.TemporaryDirectory() as d:
