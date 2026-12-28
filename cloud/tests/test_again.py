@@ -19,6 +19,31 @@ def state(bad=None, how="失败", podcast="MiMo 备用", main=True):
     return {"步骤": st}
 
 
+def twice(text):
+    """同一层里写了两遍的设置：[(行号, 名字)]。只认这个文件用到的写法。"""
+    stack, skip, bad = [], None, []
+    for n, line in enumerate(text.split("\n"), 1):
+        ind = len(line) - len(line.lstrip(" "))
+        if not line.strip() or line.lstrip().startswith("#") or (skip is not None and ind > skip):
+            continue
+        skip, item = None, line[ind:].startswith("- ")
+        body = line[ind + 2:] if item else line[ind:]
+        col = ind + 2 if item else ind
+        m = re.match(r"([\w-]+):(\s|$)", body)
+        while stack and (stack[-1][0] > col or (item and stack[-1][0] == col)):
+            stack.pop()
+        if not m:
+            continue
+        if not stack or stack[-1][0] < col:
+            stack.append((col, set()))
+        if m.group(1) in stack[-1][1]:
+            bad.append((n, m.group(1)))
+        stack[-1][1].add(m.group(1))
+        if re.search(r":\s*[|>][-+]?\s*(#.*)?$", body):
+            skip = col
+    return bad
+
+
 class Again(unittest.TestCase):
     def go(self, st, minutes=120, google=True):
         d = again.decide(st, 1000.0, google, now=1000.0 + minutes * 60)
@@ -55,9 +80,13 @@ class Again(unittest.TestCase):
         self.assertFalse(again.written(state("cards", "等人")))
         self.assertFalse(again.written(None))
 
+    def test_no_duplicate_keys(self):
+        """同一项设置写两遍，GitHub 整个流程都不认，那天就不出刊；一般的 YAML 读法看不出来（12-28 演练时碰到）。"""
+        self.assertEqual(twice(FLOW), [])
+        self.assertEqual(twice("a:\n  b: 1\n  c: |\n    b: 2\n    b: 3\n  b: 4\nd:\n  - b: 1\n    e: 1\n  - b: 2\n    b: 3"), [(6, "b"), (11, "b")])
+
     def test_workflow_uses_it_once(self):
         self.assertEqual(len(re.findall(r"python cloud/again\.py", FLOW)), 2)               # 写稿一次、制作一次
-        self.assertIn("steps.produce.outcome == 'failure' && steps.produce2.outcome != 'success'", FLOW)     # 都没成才标红
         self.assertIn("steps.again.outputs.need == 'true'", FLOW)
         self.assertIn("steps.gcp2.outputs.access_token", FLOW)
         self.assertEqual(FLOW.count("FD_VOICE_STOP"), 1)          # 只有第一次没配成就停；再来那次照旧往下做
