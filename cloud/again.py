@@ -25,7 +25,7 @@ import gate  # noqa: E402
 KEYS = [k for k, _ in gate.STEPS]
 FINE = (gate.DONE, gate.SKIPPED)
 END_S = 315 * 60                             # 再来那次最晚做到这时候（job 上限 360 分钟，留 45 分钟审片、打包、发邮件）；流程里按它掐断
-NEED_S = {"voice": 110 * 60, "google": 75 * 60, "other": 60 * 60}   # 从配音重来（小米、谷歌）、从别的步骤重来，要多久才值得开始
+NEED_S = {"voice": 120 * 60, "google": 75 * 60, "other": 60 * 60}   # 从配音重来（小米、谷歌）、从别的步骤重来，要多久才值得开始（小米 12-28 三次实测 75、114、117 分钟）
 
 
 def enough(state):

@@ -82,23 +82,23 @@ class Reserve(unittest.TestCase):
         self.assertFalse(self.main("开", offline=True)[0]["接应"]["能用"])
         self.assertEqual([m for m, _ in self.main("开", month=9.8)[1]], [True])
 
-    def run_voice(self, ok, main="开", stop="", first="", ed="weekday", switched=None):
+    def run_voice(self, ok, main="开", stop="", first="", ed="weekday", switched=None, wait=False):
         """真走一遍第 11 步（配音程序换成假的）。ok：哪种声音配得成。返回 (结果, 依次试了谁)。"""
         c = self.ctx(0.0)
         root, tried = Path(self.t.name) / "期", []
         c.day, c.edition, c.ed, c.issue, c.lenient = "2027-01-04", ed, common.EDITIONS[ed], root, False
         (root / c.ed["人声"]).mkdir(parents=True, exist_ok=True)
         (root / c.ed["人声"] / "qc.json").write_text(json.dumps({"整集": {"改用备用声音": switched or {}}}), encoding="utf-8")
-        c.p = lambda r: root / r
+        c.p, c.py = (lambda r: root / r), (lambda *a: "查稿")
         c.again, c.state = (lambda: "fd"), types.SimpleNamespace(step=lambda k: {})
-        c.run = lambda s_, cmd, label: (tried.append(label), (0, "") if cmd in ok else (1, "Error: 不行"))[1]
+        c.run = lambda s_, cmd, label: (tried.append(label), (0, "") if cmd in ok or cmd == "查稿" else (1, "Error: 不行"))[1]
         v = type(self.voice)
         with mock.patch.dict("os.environ", {"FD_MIMO_MAIN": main, "FD_VOICE_STOP": stop, "FD_VOICE_FIRST": first}), \
                 mock.patch.object(v, "estimate", lambda s_, c_: {"播客": 0.5, "男声": 0.2, "视频": 0.05}), \
                 mock.patch.object(v, "pod_cmd", lambda s_, c_, b, usd, l: "各半" if b == "甲" else ("小米" if b else "谷歌")), \
                 mock.patch.object(v, "vid_cmd", lambda s_, c_, b, usd: ("小米" if b else "谷歌")), \
                 mock.patch.object(v, "spend", lambda *a: 0.0), mock.patch.object(steps, "running_scripts", lambda *a: []), \
-                mock.patch.object(v, "wait_for_director", lambda *a: (False, "")):
+                mock.patch.object(v, "wait_for_director", lambda *a: (wait, "等导演")):
             r = self.voice.run(c, "run")
         return r, [t.split("·")[1] for t in tried if t.startswith("播客")]
 
@@ -115,6 +115,21 @@ class Reserve(unittest.TestCase):
         r, _ = self.run_voice(set(), stop="1")
         self.assertEqual((r.status, r.extra["播客"], bool(r.go_on)), (common.FAILED, "没配成", False))       # 云端第一次：先停
         self.assertTrue(self.run_voice(set())[0].go_on)                                                  # 再来那次：照旧出数据版
+
+    def test_december_first_try_in_cloud(self):
+        """12 月（谷歌主声音）云端第一次：录好了、旁白等导演，接着往下；谷歌不成当场换小米；都不成才停，交给"再来一次"。"""
+        r, tried = self.run_voice({"谷歌"}, main="关", stop="1", wait=True)
+        self.assertEqual((r.status, tried, r.extra["播客"], r.extra["旁白等导演"]), (common.DONE, ["主声音"], "主声音", True))
+        r, tried = self.run_voice({"小米"}, main="关", stop="1")
+        self.assertEqual((r.status, tried, r.extra["播客"]), (common.DONE, ["主声音", "MiMo 备用"], "MiMo 备用"))
+        r, tried = self.run_voice(set(), main="关", stop="1", wait=True)
+        self.assertEqual((r.status, tried, r.extra["播客"], bool(r.go_on)), (common.FAILED, ["主声音", "MiMo 备用"], "没配成", False))
+        sys.path.insert(0, str(HERE.parent / "cloud"))
+        import again
+        steps_ = {k: {"状态": common.DONE} for k in again.KEYS[:10]}
+        steps_["voice"] = {"状态": r.status, "附加": r.extra}
+        out = again.decide({"步骤": steps_, "运行记录": [{"结果": "停在第 11 步"}]}, 1000.0, google=True, now=1000.0 + 3600)
+        self.assertEqual((out["need"], out["step"]), (True, "voice"))
 
     def test_sunday_records_who_dylan_was(self):
         r, tried = self.run_voice({"各半"}, ed="sunday_deep")

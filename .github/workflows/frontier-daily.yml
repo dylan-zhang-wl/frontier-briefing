@@ -909,7 +909,8 @@ jobs:
           L="测试版/$DAY/logs/云端_fd第10到17步.log"
           t0=$(date +%s)
           set +e
-          ./fd run --date "$DAY" $FROM --skip-images $VOICE_FLAGS $OFFLINE_FLAG > "$L" 2>&1
+          # 12-28：开工后 5 小时 15 分还没做完就掐断（和下面"再来一次"一样），留时间审片、判放行、发"没出刊"的邮件；不然整台机器到 6 小时被停，什么都不发
+          timeout -k 60 "$(( JOB_T0 + 315 * 60 - t0 ))" ./fd run --date "$DAY" $FROM --skip-images $VOICE_FLAGS $OFFLINE_FLAG > "$L" 2>&1
           rc=$?
           set -e
           echo "第 10–17 步：退出码 $rc，用了 $(( ($(date +%s) - t0) / 60 )) 分钟；详细输出在 $L"
