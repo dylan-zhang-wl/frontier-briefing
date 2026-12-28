@@ -1053,6 +1053,8 @@ class Voice(Step):
             seq = [g, m]
         elif (d.get("接应") or {}).get("能用"):
             seq = [m, (False, d["接应"]["播客预算"], d["接应"]["视频预算"])]
+            if os.environ.get("FD_VOICE_FIRST") == "google":     # 云端"再来一次"：小米刚没配成、换了新通行证，这次谷歌先来
+                seq.reverse()
         else:
             seq = [m]
         return [(i,) + x for i, x in enumerate(seq, 1)]
@@ -1201,6 +1203,7 @@ class Voice(Step):
                     vid_ok, vengine = True, NARR_WAIT
                     extra["旁白等导演"] = True
                 else:
+                    extra["旁白没过检查"] = True
                     warns.append("视频分镜或旁白没过配音前检查（不是声音的问题，换备用也没用）：" + "；".join(key_lines("\n".join(tail(out, 8)), 2))[:160])
             # 视频开关关着：一次都不试（循环不进），下面记"不配（视频：关）"
             for attempt, backup, _, usd in (self.order(d) if von and not wait else ()):
@@ -1220,6 +1223,7 @@ class Voice(Step):
                     return R(FAILED, "配音要用的 Google 项目是留给大论文的那个，停下来叫人")
                 last = "\n".join(tail(out, 8))
                 if re.search(r"旁白不合规则|超过上限|核对失败|触发词对不上|视频分镜结构不对|视频分镜不是合法|找不到视频分镜|语气不合规矩", last):
+                    extra["旁白没过检查"] = True
                     warns.append("视频分镜或旁白没过配音前检查（不是声音的问题，换备用也没用）：" + "；".join(key_lines(last, 2))[:160])
                     break
                 warns.append("视频旁白%s没配成（%s）：%s" % (say_who[backup], kind, _err(out)))
@@ -1244,7 +1248,7 @@ class Voice(Step):
             if n_timbre:
                 warns.append("播客有 %d 处'音色需人工听'" % n_timbre)
         pod_bad, vid_bad = extra["播客"] == "没配成", extra["视频旁白"] == "没配成"
-        if (pod_bad or vid_bad) and os.environ.get("FD_VOICE_STOP") == "1":
+        if (pod_bad or (vid_bad and not extra.get("旁白没过检查"))) and os.environ.get("FD_VOICE_STOP") == "1":
             # 云端第一次做时给 1（12-28 加）：声音没配成就先停，别花一个多小时去做没有播客的网页和视频，流程马上换新通行证再来一次
             return R(FAILED, "%s没配成，先停下，等云端流程再来一次" % "、".join(
                 x for x, y in (("播客", pod_bad), ("视频旁白", vid_bad)) if y), warns, extra)

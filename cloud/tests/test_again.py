@@ -11,12 +11,13 @@ import again  # noqa: E402
 FLOW = (Path(__file__).resolve().parents[2] / ".github/workflows/frontier-daily.yml").read_text(encoding="utf-8")
 
 
-def state(bad=None, how="失败", podcast="MiMo 备用", main=True):
+def state(bad=None, how="失败", podcast="MiMo 备用", rescue=True, video=False):
     st = {k: {"状态": "做完", "附加": {}} for k in again.KEYS}
-    st["voice"]["附加"] = {"播客": podcast, "决定": {"小米主声音": True} if main else {}}
+    st["voice"]["附加"] = {"播客": podcast, "决定": {"小米主声音": True, "接应": {"能用": rescue}}}
+    st["web"]["附加"], st["web2"]["附加"] = {"播客": "05_配音/播客_v3" if podcast != "没配成" else "无"}, {"带视频": video}
     for k in [bad] if isinstance(bad, str) else bad or []:
         st[k]["状态"] = how
-    return {"步骤": st}
+    return {"步骤": st, "运行记录": [{"结果": "跑完"}]}
 
 
 def twice(text):
@@ -56,11 +57,14 @@ class Again(unittest.TestCase):
 
     def test_no_podcast(self):
         self.assertEqual(self.go(state("voice", podcast="没配成")), (True, "voice", True))
-        self.assertEqual(self.go(state("voice", podcast="没配成", main=False)), (True, "voice", False))     # 12 月：谷歌、小米都试过了，原样再试
+        self.assertEqual(self.go(state("voice", podcast="没配成", rescue=False)), (True, "voice", False))     # 谷歌接不住（钱不够录一整期）：不白花钱，再试小米
         self.assertEqual(self.go(state("voice", podcast="没配成"), google=False), (True, "voice", False))
         st = state("voice")
         st["步骤"]["voice"]["附加"]["视频旁白"] = "没配成"
         self.assertEqual(self.go(st), (True, "voice", False))
+        st["步骤"]["voice"]["状态"] = "做完"                      # steps.Voice.run：旁白没过检查时照常往下，不算这一步失败
+        st["步骤"]["voice"]["附加"]["旁白没过检查"] = True
+        self.assertEqual(self.go(st)[1], "")                      # 不是声音的问题：不为它重录
 
     def test_other_steps(self):
         self.assertEqual(self.go(state("video")), (True, "video", False))
@@ -69,10 +73,18 @@ class Again(unittest.TestCase):
     def test_no_script_or_no_time(self):
         self.assertFalse(self.go(state("cards", "等人"))[0])
         self.assertFalse(again.decide(None, 0.0)["need"])
-        self.assertFalse(self.go(state("voice", podcast="没配成"), minutes=210, google=False)[0])
-        self.assertTrue(self.go(state("voice", podcast="没配成"), minutes=210)[0])                # 谷歌录得快，来得及
+        self.assertFalse(self.go(state("voice", podcast="没配成"), minutes=230, google=False)[0])
+        self.assertTrue(self.go(state("voice", podcast="没配成"), minutes=230)[0])                # 谷歌录得快，来得及
         self.assertTrue(self.go(state("video"), minutes=210)[0])
         self.assertFalse(self.go(state("video"), minutes=270)[0])
+
+    def test_finished_issue_is_left_alone(self):
+        """混音退回人声版这类：这一期已经完整，不去动它；缺视频的才再来。"""
+        self.assertFalse(self.go(state("mix", video=True))[0])
+        self.assertTrue(self.go(state("mix"))[0])
+        st = state("mix", video=True)
+        st["运行记录"][-1]["结果"] = "停在第 12 步"
+        self.assertTrue(self.go(st)[0])
 
     def test_written(self):
         self.assertTrue(again.written(state()))

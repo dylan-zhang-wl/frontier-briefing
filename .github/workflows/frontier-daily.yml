@@ -939,7 +939,7 @@ jobs:
         if: always() && steps.again.outputs.need == 'true'
         continue-on-error: true
         timeout-minutes: 170
-        env:                        # 和"第 10–17 步"那一步一样，只多 FD_MIMO_MAIN、STEP，令牌换成新的
+        env:                        # 和"第 10–17 步"那一步一样，只多 FD_VOICE_FIRST、STEP、END，令牌换成新的
           MIMO_API_KEY: ${{ secrets.MIMO_API_KEY }}
           MIMO_BASE_URL: ${{ secrets.MIMO_BASE_URL }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -952,14 +952,16 @@ jobs:
           GCP_ACCESS_TOKEN: ${{ steps.day.outputs.gemini == 'default' && steps.gcp2.outputs.access_token || '' }}
           FD_FW_TIMING: "1"
           FD_IMAGE_BACKENDS: remote
-          FD_MIMO_MAIN: ${{ steps.again.outputs.google == 'true' && '关' || '' }}
+          FD_VOICE_FIRST: ${{ steps.again.outputs.google == 'true' && 'google' || '' }}
+          END: ${{ steps.again.outputs.end }}
           STEP: ${{ steps.again.outputs.step }}
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
           L="测试版/$DAY/logs/云端_fd第10到17步_再来一次.log"
+          pkill -f "pipeline/(tts|dialog_tts)\.py|site/tools/video3_" && sleep 5 || true       # 上一次超时被掐断时可能留下的
           t0=$(date +%s)
           set +e
-          ./fd run --date "$DAY" --from "$STEP" --redo "$STEP" --skip-images $VOICE_FLAGS $OFFLINE_FLAG > "$L" 2>&1
+          timeout -k 60 "$(( END - t0 ))" ./fd run --date "$DAY" --from "$STEP" --redo "$STEP" --skip-images $VOICE_FLAGS $OFFLINE_FLAG > "$L" 2>&1
           rc=$?
           set -e
           echo "再来一次（从第 $STEP 步）：退出码 $rc，用了 $(( ($(date +%s) - t0) / 60 )) 分钟；详细输出在 $L"
