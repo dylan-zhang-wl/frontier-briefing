@@ -325,14 +325,10 @@ jobs:
           OFFLINE_FLAG=""
           # Gemini：只有 default（正式）才给配音那段令牌和预算；off、trial 整期都走 MiMo 备用、预算 0
           GEMINI="${IN_GEMINI:-default}"
-<<<<<<< HEAD
-          if [ "$GEMINI" = "default" ]; then VOICE_FLAGS="--budget-usd 0.6"; else VOICE_FLAGS="--budget-usd 0"; fi
-=======
           # 每期上限：2026 年 0.6 美元；2027-01-01 那一期起 1.2（12-28 用户定：谷歌 1 月涨价一倍，不提的话小米没配成时接不住一整期）。
           # 平时小米不花钱，只有周日男声（约 0.33）和谷歌接应用得到；每月上限不变，在 pipeline/voice_profile.json
           CAP=1.2; [[ "$DAY" < "2027-01-01" ]] && CAP=0.6
-          if [ "$GEMINI" = "default" ]; then VOICE_FLAGS="--budget-usd $CAP"; else VOICE_FLAGS="--use-backup --budget-usd 0"; fi
->>>>>>> maint-1228-voice
+          if [ "$GEMINI" = "default" ]; then VOICE_FLAGS="--budget-usd $CAP"; else VOICE_FLAGS="--budget-usd 0"; fi
           {
             echo "day=$DAY"; echo "from_step=$FROM_STEP"; echo "fetch=$FETCH"; echo "write=$WRITE"; echo "produce=$PRODUCE"
           } >> "$GITHUB_OUTPUT"
