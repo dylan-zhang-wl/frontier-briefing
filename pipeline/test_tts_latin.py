@@ -294,6 +294,26 @@ class Retakes(T.Base):
         self.assertFalse(best["音高"]["超出"] or best["qc"]["需重录"])
 
 
+class RangeDash(unittest.TestCase):
+    """12-28：Dylan 那轮念对了"8 至 10 分钟"，转写写成 8-10，被当成 810 判了数字错。"""
+    REF = "生成一段 30 秒视频，通常只要 8 至 10 分钟，另一家要等半个小时左右。"
+
+    def bad(self, hyp, ref=REF):
+        return [x["转写"] for x in Q.check(ref, hyp).get("数字不符") or []]
+
+    def test_dash_is_range(self):
+        for d in ("-", "–", "~", "～", " - "):
+            self.assertEqual(self.bad(self.REF.replace(" 至 ", d)), [], d)
+        self.assertEqual(self.bad("占了15%-20%的份额。", "占了 15% 到 20% 的份额。"), [])
+
+    def test_wrong_numbers_still_caught(self):
+        for w in ("8-16", "80-10", "810", "18-10"):
+            self.assertTrue(self.bad(self.REF.replace("8 至 10", w)), w)
+
+    def test_dash_elsewhere_untouched(self):
+        self.assertEqual(Q.range_dash("型号 GPT-6 和 8 至 10 分钟", "GPT-6，2026-12-28，8-10"), "GPT-6，2026-12-28，8至10")
+
+
 del T.Base      # 只借它的假引擎，别在这里把那边的测试再跑一遍
 
 if __name__ == "__main__":

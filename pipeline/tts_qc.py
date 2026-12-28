@@ -1528,6 +1528,14 @@ def suspects(ref, hyp, numbers=True, gap=1, names=None):
     return out
 
 
+def range_dash(ref_text, hyp_text):
+    """原稿写"8 至 10 分钟"、转写写成"8-10 分钟"：把连字符换回"至"（12-28 加）。横线在对稿前会被去掉，8-10 就成了 810，
+    误判数字念错、白白重录，还会让音高正好的那条落选。只认原稿里有的同一对数，数真听错了照旧算错。"""
+    for a, w, b in set(re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)%?\s*([至到])\s*(\d+(?:\.\d+)?)", normalize(ref_text))):
+        hyp_text = re.sub(r"(?<![\d.])(%s%%?)\s*[-–—~〜～]\s*(?=%s(?![\d.]*\d))" % (re.escape(a), re.escape(b)), r"\g<1>" + w, hyp_text)
+    return hyp_text
+
+
 def check(ref_text, hyp_text, seconds=None, est_seconds=None, latin=False):
     """返回对稿结果字典；"需重录" 为 True 表示有多念、漏念、整体对不上，或专名转写成了已知误读（11-09 加；
     清单标了"只提醒"的名字不算，只记进"专名读音"），或数字后面的单位字少了、换了（11-09 晚加，记进"数字单位"），
@@ -1537,6 +1545,7 @@ def check(ref_text, hyp_text, seconds=None, est_seconds=None, latin=False):
     noise = []
     if noise_switch()[0]:
         hyp_text, noise = strip_noise(hyp_text, ref_text)
+    hyp_text = range_dash(ref_text, hyp_text)
     ref, hyp = tokens(ref_text), tokens(hyp_text)
     ops = align(ref, hyp)
     cnt = {k: sum(1 for o in ops if o[0] == k) for k in "SDI"}

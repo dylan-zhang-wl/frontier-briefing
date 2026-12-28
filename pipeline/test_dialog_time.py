@@ -167,7 +167,8 @@ class World:
               mock.patch.object(Q, "pitch_stats", self.pitch_stats), mock.patch.object(D, "as_completed", self.as_completed),
               mock.patch.object(tts, "voice_text", lambda x, *a: (x, [])), mock.patch.object(D.M, "_master", slow_master),
               mock.patch.object(tts, "tempo_settings", lambda p=None: dict(tts.TEMPO_DEFAULTS, 对谈一轮至少秒=1.0)),
-              mock.patch.dict(os.environ, {"FD_QC_NUMBERS": "on", "FD_QC_ASR2": "off", "FD_BACKUP_TIME": self.switch})]
+              mock.patch.dict(os.environ, {"FD_QC_NUMBERS": "on", "FD_QC_ASR2": "off", "FD_BACKUP_TIME": self.switch}),
+              mock.patch.dict(D.WORKERS, mimo=2)]          # 这些场景照 11-29 那天的实况写（同时 2 条）；12-28 正式改成 4
         if hasattr(D, "TimeGate"):
             def wait(tg, q, until):
                 while True:
@@ -343,6 +344,9 @@ class OffBy(unittest.TestCase):
 
 
 class Switch(unittest.TestCase):
+    def test_same_workers_as_podcast(self):
+        self.assertEqual(D.WORKERS["mimo"], tts.MIMO_WORKERS)
+
     def test_default_off(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ):
             os.environ.pop("FD_BACKUP_TIME", None)
