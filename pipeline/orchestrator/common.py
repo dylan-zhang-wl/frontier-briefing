@@ -362,6 +362,16 @@ def mimo_main(day):
     return v.lower() in _ON, "小米当主声音（%s 写着“%s”）" % (src, v or "没写")
 
 
+def dylan_google_switch():
+    """小米当主声音以后，周日对谈的男声 Dylan 还用不用谷歌原声（2026-12-28 用户定：用；一周只有一期，小米念英文名又不如谷歌准）。
+    fd_开关.json"周日男声用谷歌"：开／关，没写按开。"""
+    try:
+        v = str(json.loads(SWITCH_FILE.read_text(encoding="utf-8")).get("周日男声用谷歌", "开")).strip().lower()
+    except (OSError, ValueError, AttributeError):
+        v = "开"
+    return v in _ON
+
+
 def narration_wait_switch():
     """返回 (开着没有, 从哪来的一句话)。默认关。"""
     return _switch_off_default("FD_NARRATION_WAIT", NARR_WAIT_KEY)

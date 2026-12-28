@@ -103,6 +103,13 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.failed(res), [])
         self.assertNotIn("备用声音", [n["类"] for n in res["备注"]])          # 天天如此，不用发邮件说
 
+    def test_4_周日男声(self):
+        main = {"用备用": True, "原因": "小米当主声音", "小米主声音": True, "男声": {"用谷歌": True}}
+        for him, notes in (("谷歌", 0), ("小米", 1)):
+            edit_json(self.state, lambda d: d["步骤"]["voice"]["附加"].update({"决定": main, "播客": "MiMo（男声谷歌）" if him == "谷歌" else "MiMo 备用", "男声实际": him}))
+            res = self.judge()
+            self.assertEqual((self.failed(res), len([n for n in res["备注"] if n["类"] == "备用声音"])), ([], notes))
+
     def test_4_谷歌接应也放行并告诉用户(self):
         main = {"用备用": True, "原因": "小米当主声音，从 2027-01-01 那一期起", "小米主声音": True}
         edit_json(self.state, lambda d: d["步骤"]["voice"]["附加"].update({"决定": main, "播客": "主声音", "视频旁白": "主声音"}))

@@ -82,18 +82,20 @@ class Reserve(unittest.TestCase):
         self.assertFalse(self.main("开", offline=True)[0]["接应"]["能用"])
         self.assertEqual([m for m, _ in self.main("开", month=9.8)[1]], [True])
 
-    def run_voice(self, ok, main="开", stop="", first=""):
+    def run_voice(self, ok, main="开", stop="", first="", ed="weekday", switched=None):
         """真走一遍第 11 步（配音程序换成假的）。ok：哪种声音配得成。返回 (结果, 依次试了谁)。"""
         c = self.ctx(0.0)
         root, tried = Path(self.t.name) / "期", []
-        c.day, c.edition, c.ed, c.issue, c.lenient = "2027-01-04", "weekday", common.EDITIONS["weekday"], root, False
+        c.day, c.edition, c.ed, c.issue, c.lenient = "2027-01-04", ed, common.EDITIONS[ed], root, False
+        (root / c.ed["人声"]).mkdir(parents=True, exist_ok=True)
+        (root / c.ed["人声"] / "qc.json").write_text(json.dumps({"整集": {"改用备用声音": switched or {}}}), encoding="utf-8")
         c.p = lambda r: root / r
         c.again, c.state = (lambda: "fd"), types.SimpleNamespace(step=lambda k: {})
         c.run = lambda s_, cmd, label: (tried.append(label), (0, "") if cmd in ok else (1, "Error: 不行"))[1]
         v = type(self.voice)
         with mock.patch.dict("os.environ", {"FD_MIMO_MAIN": main, "FD_VOICE_STOP": stop, "FD_VOICE_FIRST": first}), \
-                mock.patch.object(v, "estimate", lambda s_, c_: {"播客": 0.5, "视频": 0.05}), \
-                mock.patch.object(v, "pod_cmd", lambda s_, c_, b, usd, l: ("小米" if b else "谷歌")), \
+                mock.patch.object(v, "estimate", lambda s_, c_: {"播客": 0.5, "男声": 0.2, "视频": 0.05}), \
+                mock.patch.object(v, "pod_cmd", lambda s_, c_, b, usd, l: "各半" if b == "甲" else ("小米" if b else "谷歌")), \
                 mock.patch.object(v, "vid_cmd", lambda s_, c_, b, usd: ("小米" if b else "谷歌")), \
                 mock.patch.object(v, "spend", lambda *a: 0.0), mock.patch.object(steps, "running_scripts", lambda *a: []), \
                 mock.patch.object(v, "wait_for_director", lambda *a: (False, "")):
@@ -113,6 +115,49 @@ class Reserve(unittest.TestCase):
         r, _ = self.run_voice(set(), stop="1")
         self.assertEqual((r.status, r.extra["播客"], bool(r.go_on)), (common.FAILED, "没配成", False))       # 云端第一次：先停
         self.assertTrue(self.run_voice(set())[0].go_on)                                                  # 再来那次：照旧出数据版
+
+    def test_sunday_records_who_dylan_was(self):
+        r, tried = self.run_voice({"各半"}, ed="sunday_deep")
+        self.assertEqual((tried, r.extra["播客"], r.extra["男声实际"]), (["女声小米、男声谷歌"], "MiMo（男声谷歌）", "谷歌"))
+        r, _ = self.run_voice({"各半"}, ed="sunday_deep", switched={"甲": {}, "乙": {"原因": "HTTP 503"}})      # 谷歌半路出错，他自动换了小米
+        self.assertEqual((r.extra["播客"], r.extra["男声实际"]), ("MiMo 备用", "小米"))
+        self.assertIn("503", " ".join(r.warns))
+        r, tried = self.run_voice({"谷歌"}, ed="sunday_deep")
+        self.assertEqual((tried, r.extra["播客"], r.extra["男声实际"]), (["女声小米、男声谷歌", "主声音"], "主声音", "谷歌"))
+
+    def sunday(self, month=0.0, budget=1.2, him=0.4, whole=0.9, switch=True, env="开", first=""):
+        c = self.ctx(month, budget=budget)
+        c.day, c.ed = "2027-01-03", common.EDITIONS["sunday_deep"]
+        with mock.patch.dict("os.environ", {"FD_MIMO_MAIN": env, "FD_VOICE_FIRST": first}), \
+                mock.patch.object(steps, "dylan_google_switch", lambda: switch), \
+                mock.patch.object(type(self.voice), "estimate", lambda s_, c_: {"播客": whole, "男声": him, "视频": 0.05}):
+            d = self.voice.decide(c)
+            return d, [m for _, m, _, _ in self.voice.order(d)]
+
+    def test_sunday_dylan_stays_on_google(self):
+        """12-28 用户定：1 月起女声用小米，周日的男声还是谷歌；钱不够录他那一半就整期小米。"""
+        d, seq = self.sunday()
+        self.assertEqual((d["男声"]["用谷歌"], seq), (True, ["甲", False]))
+        self.assertGreater(self.voice.order(d)[0][2], 0.4)                                   # 第一遍就要给男声留钱
+        self.assertEqual(self.sunday(whole=2.0)[1], ["甲", True])                             # 谷歌接不住整期：退到全用小米
+        self.assertEqual(self.sunday(month=9.8)[1], [True])                                  # 本月钱不够
+        self.assertEqual(self.sunday(him=1.3)[1][0], True)
+        self.assertEqual(self.sunday(switch=False)[1], [True, False])
+        self.assertEqual(self.sunday(env="关")[1], [False, True])                             # 12 月照旧
+        self.assertEqual(self.sunday(first="google")[1], [False, "甲"])
+        self.assertEqual(self.sunday(whole=2.0, first="google")[1], ["甲", True])
+
+    def test_sunday_command_and_labels(self):
+        c = types.SimpleNamespace(ed=common.EDITIONS["sunday_deep"], day="2027-01-03", edition="sunday_deep", p=lambda r: r, py=lambda *a: [str(x) for x in a])
+        for who, want in (("甲", ["--use-backup", "甲"]), (True, ["--use-backup"]), (False, [])):
+            a = self.voice.pod_cmd(c, who, 0.5, False)
+            self.assertEqual(a[a.index("周日") + 1:], want)
+
+    def test_january_cap(self):
+        """每期上限写在流程里：2026 年 0.6，2027-01-01 那一期起 1.2（12-28 用户定）；每月上限不变。"""
+        flow = (HERE.parent / ".github/workflows/frontier-daily.yml").read_text(encoding="utf-8")
+        self.assertIn('CAP=1.2; [[ "$DAY" < "2027-01-01" ]] && CAP=0.6', flow)
+        self.assertIn('VOICE_FLAGS="--budget-usd $CAP"', flow)
 
     def test_switch_file(self):
         with mock.patch.dict("os.environ", {"FD_MIMO_MAIN": ""}):
