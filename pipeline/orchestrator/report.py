@@ -156,7 +156,8 @@ def write(c, outcome, first, last):
     if d.get("小米主声音"):
         got = str(v.get("播客", ""))
         L.append("- 声音：小米（主声音）%s" % (
-            "没配成，谷歌接应也没成，这一期没有播客。" if got == "没配成" else "。" if got.startswith("MiMo") else
+            "没配成，谷歌接应也没成，这一期没有播客。" if got == "没配成" else ("；周日男声 Dylan 用谷歌原声。" if v.get("男声实际") == "谷歌" else "；**Dylan 这一期也用了小米**，见第三节提醒。"
+                                                              if v.get("男声实际") else "。") if got.startswith("MiMo") else
             "没配成，**这一期播客由谷歌接应**，见第三节提醒。" if got.startswith("主声音") else "；这一次沿用已有的配音。"))
     elif d.get("用备用"):
         if v.get("播客") == "没配成":

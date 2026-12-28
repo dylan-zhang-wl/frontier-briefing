@@ -122,6 +122,29 @@ class Cards(unittest.TestCase):
         self.asked.clear()
         self.assertEqual((self.go()[0], self.asked, self.ids()), (0, ["E1"], ["E1", "E2", "E3"]))
 
+    def test_mimo_down_can_be_done_by_hand(self):
+        """MiMo 整个连不上（12-28 加）：材料照样存好，记下缺哪几张；会话全补上以后，不用再问 MiMo 也能往下。"""
+        ids = ["E%d" % i for i in range(1, 9)]
+        self.lineup({"hot": [{"event_id": i} for i in ids]})
+        self.fail = set(ids)
+        with mock.patch.object(R, "all_events", lambda: {i: {"event_id": i} for i in ids}):
+            with self.assertRaises(RuntimeError):
+                self.go()
+            self.assertEqual(R.load_json(self.run / "03_事件卡" / R.BROKEN), ids)
+            self.assertLess(len(self.asked), 8)                                      # 三张都不通以后不再一张张等
+            for i in ids:
+                self.hand(i, json.dumps(card(i)))
+            self.asked.clear()
+            self.assertEqual((self.go()[0], self.asked, self.ids()), (0, [], ids))
+            self.assertEqual(R.load_json(self.run / "03_事件卡" / R.BROKEN), [])
+
+    def test_weekend_card_broken(self):
+        self.lineup({"hot": [{"event_id": "E1"}], "deep": {"card_id": "D1", "kind": "sunday_deep", "materials": []}})
+        self.fail = {"D1"}
+        with self.assertRaises(RuntimeError):
+            self.go()
+        self.assertEqual((R.load_json(self.run / "03_事件卡" / R.BROKEN), self.ids()), (["D1"], ["E1"]))
+
     def test_weekend_card_refused(self):
         self.lineup({"hot": [{"event_id": "E1"}], "deep": {"card_id": "D1", "kind": "sunday_deep", "materials": []}})
         self.refuse = {"D1": 99}
@@ -134,11 +157,11 @@ class Cards(unittest.TestCase):
 class Step(unittest.TestCase):
     """fd 第 5 步：缺卡是"等人"，不是"失败"；上次缺卡时旧产出不直接采纳。"""
 
-    def step(self, rcs, refused, how="run"):
+    def step(self, rcs, refused, how="run", broken=()):
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)
             (t / "03_事件卡").mkdir()
-            for f, v in (("被拒.json", refused), ("cards_写稿用.json", [card("E1")]), ("cards.json", [dict(card("E1"), _made_by=R.HAND)])):
+            for f, v in (("被拒.json", refused), ("没做成.json", list(broken)), ("cards_写稿用.json", [card("E1")]), ("cards.json", [dict(card("E1"), _made_by=R.HAND)])):
                 (t / "03_事件卡" / f).write_text(json.dumps(v), encoding="utf-8")
             c, it = mock.Mock(offline=False), iter(rcs)
             c.p = lambda x: t / x
@@ -158,6 +181,12 @@ class Step(unittest.TestCase):
     def test_other_failure_unchanged(self):
         r = self.step([1, 1], [])
         self.assertEqual(r.status, FAILED)
+
+    def test_mimo_down_waits_for_hand(self):
+        r = self.step([1, 1], ["E2"], broken=["E1"])
+        self.assertEqual(r.status, WAITING)
+        for i in ("会话补卡/E1.json", "会话补卡/E2.json"):
+            self.assertIn(i, str(vars(r)))
 
     def test_done_names_hand_cards(self):
         r = self.step([0, 0], [])

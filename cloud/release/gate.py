@@ -411,6 +411,11 @@ class Gate:
             if pod_g:
                 note = "小米（MiMo）没配成播客，这一期由谷歌原声接应"
                 return self.add(4, True, note + "，照常放行", ev, [{"类": "备用声音", "说明": note}])
+            if v.get("男声实际") == "谷歌":
+                return self.add(4, True, "女声用小米（主声音），周日男声用谷歌", ev)
+            if v.get("男声实际"):               # 周日男声本来用谷歌（fd_开关.json"周日男声用谷歌"），这一期没用成
+                note = "这一期 Dylan 用的是小米的声音，不是平时的谷歌原声"
+                return self.add(4, True, note + "，照常放行", ev, [{"类": "备用声音", "说明": note}])
             return self.add(4, True, "播客用小米（MiMo）配，它是这一期的主声音", ev)
         if not (pod_mimo or vid_mimo):
             return self.add(4, True, "播客、视频旁白都是主声音（Gemini）", ev)

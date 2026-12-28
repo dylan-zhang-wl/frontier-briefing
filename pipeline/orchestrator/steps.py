@@ -18,7 +18,7 @@ from pathlib import Path
 from .common import (DONE, FAILED, SKIPPED, WAITING, PIPE, TOOLS, PROMPTS, PROFILE, HELPERS, PLAYWRIGHT, EDITIONS,
                      WEB_DRAFT, STORYBOARD, NARRATION, VIDEO_VOICE, CARDS, LINEUP, NO_PODCAST,
                      read_json, write_json, rel, fp_file, fp_dir, key_lines, tail, running_scripts, today_utc, hours_ago,
-                     gemini_price_out, episode_title, iso, motion_switch, director_switch, mimo_main, narration_switch,
+                     gemini_price_out, episode_title, iso, motion_switch, director_switch, mimo_main, dylan_google_switch, narration_switch,
                      zh_wrap_switch, excerpt_photo_switch, video_switch, bare_fix_switch, card_sync_switch,
                      image_take_switch, layout_guard_switch, layout_check_switch, line_exit_switch, narration_wait_switch, silent_media, NARR_WAIT,
                      report_actual)
@@ -395,6 +395,7 @@ class Select(Step):
 
 # ================================================================ 5 事件卡
 CARDS_REFUSED = "03_事件卡/被拒.json"
+CARDS_BROKEN = "03_事件卡/没做成.json"
 
 
 class Cards(Step):
@@ -405,7 +406,7 @@ class Cards(Step):
     check_text = ("逐字核对（run_mimo.py 的 verify：每条事实、数字、原话的原文片段要在材料里找到，找不到的自动删掉）；"
                   "选题里每条都有卡；卡里通过核对的条数")
     fix_text = ("核对不上的条目自动删（现行）；整张卡没有通过核对的事实：提醒降为快讯或换题；"
-                "MiMo 出错再跑一次，还不行停下来叫人；MiMo 的内容审查不肯做某一张时，停下等写稿的会话照同一份指令补那一张，"
+                "MiMo 出错再跑一次；还不行，或者 MiMo 的内容审查不肯做某一张时，停下等写稿的会话照同一份指令补那几张，"
                 "补的卡一样逐字核对。离线时不能做卡")
 
     def outputs(self, c):
@@ -421,9 +422,15 @@ class Cards(Step):
         return ["运行：" + c.show(self.rm(c, "cards")) + "（MiMo，免费期；约 2–5 分钟）",
                 "再运行：" + c.show(self.rm(c, "assemble")) + "（程序，写 04_文稿/写稿输入.json）"]
 
+    def by_hand(self, c, ids, why):
+        return R(WAITING, "%s：%s，等会话补" % (why, "、".join(ids)), todo=[
+            "照 pipeline/prompts/事件卡.md，只用 03_事件卡/材料/<编号>.json 里的文字，把这几张卡写成 JSON：",
+            *["  %s → %s" % (i, rel(c.p("03_事件卡/会话补卡/%s.json" % i))) for i in ids],
+            "每条的 quote 逐字抄材料原文（程序会核对，对不上的自动删）；写完再运行：%s" % c.again()])
+
     def run(self, c, how):
         warns = []
-        if how == "adopt" and read_json(c.p(CARDS_REFUSED), []):
+        if how == "adopt" and (read_json(c.p(CARDS_REFUSED), []) or read_json(c.p(CARDS_BROKEN), [])):
             how = "run"                                  # 上次还缺卡：旧的产出不能直接采纳
         if how == "run":
             if c.offline:
@@ -436,11 +443,12 @@ class Cards(Step):
                     break
                 lack = read_json(c.p(CARDS_REFUSED), []) or []
                 if rc == 3 and lack:                     # run_mimo.py 的 NEED_HAND：别的卡都好了，只差 MiMo 不肯做的
-                    return R(WAITING, "MiMo 的内容审查不肯做 %d 张卡：%s，等会话补" % (len(lack), "、".join(lack)), todo=[
-                        "照 pipeline/prompts/事件卡.md，只用 03_事件卡/材料/<编号>.json 里的文字，把这几张卡写成 JSON：",
-                        *["  %s → %s" % (i, rel(c.p("03_事件卡/会话补卡/%s.json" % i))) for i in lack],
-                        "每条的 quote 逐字抄材料原文（程序会核对，对不上的自动删）；写完再运行：%s" % c.again()])
+                    return self.by_hand(c, lack, "MiMo 的内容审查不肯做 %d 张卡" % len(lack))
             else:
+                lost = read_json(c.p(CARDS_BROKEN), []) or []
+                if lost:                                 # 12-28 加：MiMo 连不上、超时这类，原来整期停；材料都存好了，也交给会话补
+                    lack = lost + [i for i in read_json(c.p(CARDS_REFUSED), []) or [] if i not in lost]
+                    return self.by_hand(c, lack, "MiMo 两次都没做成 %d 张卡（%s）" % (len(lack), "；".join(key_lines(out, 1))[:80]))
                 return R(FAILED, "MiMo 做事件卡两次都没成功，停下来叫人：" + "；".join(key_lines(out, 3)))
             tok, calls = mimo_tokens_since(c.p("03_事件卡/mimo_用量.json"), since)
             c.ledger.add(self.name, "MiMo", 0.0, rel(c.p("03_事件卡/mimo_用量.json")), "免费期，只记 token", token数=tok, 次数=calls)
@@ -1035,10 +1043,15 @@ class Voice(Step):
              "本月已记": spent, "上限": cap}
         if main:
             d["小米主声音"] = True
+            est = self.estimate(c)
             if c.offline:
                 short = "离线"
-            elif not short:
-                need = self.estimate(c)["播客"] or 0.0
+            if getattr(c, "ed", None) and c.ed["配音方式"] == "对谈" and dylan_google_switch():
+                him = est.get("男声") or 0.0             # 已经多算三成（重录）
+                d["男声"] = {"用谷歌": not short and 0 < him <= pod_b, "预算": pod_b,
+                           "原因": short or ("Dylan 那一半约要 $%.2f，这一期最多还能花 $%.2f" % (him, pod_b))}
+            if not short:
+                need = est["播客"] or 0.0
                 if pod_b < round(need / 1.3, 3):         # estimate 已经多算三成；连不多算的那份都不够，录到一半会停，白花钱
                     short = "这一期最多还能花 $%.2f，谷歌录一整期约要 $%.2f" % (pod_b, need / 1.3)
             d["接应"] = {"能用": not short, "原因": short or "小米没配成时，谷歌原声重录一遍", "播客预算": 0.0 if short else pod_b,
@@ -1047,13 +1060,19 @@ class Voice(Step):
 
     @staticmethod
     def order(d):
-        """先用哪个声音、没配成再用哪个：[(第几次, 是不是小米, 播客预算, 视频预算)]。"""
+        """先用哪个声音、没配成再用哪个：[(第几次, 用谁, 播客预算, 视频预算)]。用谁：False＝谷歌，True＝小米，
+        "甲"＝周日对谈女声小米、男声谷歌（视频旁白只有女声，就是小米）。"""
         g, m = (False, d["播客预算"], d["视频预算"]), (True, 0.0, 0.0)
         if not d["用备用"]:
             seq = [g, m]
-        elif (d.get("接应") or {}).get("能用"):
-            seq = [m, (False, d["接应"]["播客预算"], d["接应"]["视频预算"])]
-            if os.environ.get("FD_VOICE_FIRST") == "google":     # 云端"再来一次"：小米刚没配成、换了新通行证，这次谷歌先来
+        elif d.get("小米主声音"):
+            mix = (d.get("男声") or {}).get("用谷歌")
+            seq = [("甲", d["男声"]["预算"], 0.0) if mix else m]
+            if d["接应"]["能用"]:
+                seq.append((False, d["接应"]["播客预算"], d["接应"]["视频预算"]))
+            elif mix:
+                seq.append(m)
+            if os.environ.get("FD_VOICE_FIRST") == "google" and d["接应"]["能用"]:     # 云端"再来一次"：小米刚没配成、换了新通行证，这次谷歌先来
                 seq.reverse()
         else:
             seq = [m]
@@ -1068,7 +1087,8 @@ class Voice(Step):
                 "--budget-usd", "%.3f" % budget, "--day-type", e["日子"]]
         else:
             a = [PIPE / "dialog_tts.py", pod, "--out", c.p(e["混音"]), "--speech-out", c.p(e["人声"]), "--no-mix",
-                 "--title", title, "--budget-usd", "%.3f" % budget, "--day-type", e["日子"]] + (["--use-backup"] if backup else [])
+                 "--title", title, "--budget-usd", "%.3f" % budget, "--day-type", e["日子"]] + (
+                     ["--use-backup", "甲"] if backup == "甲" else ["--use-backup"] if backup else [])
         if loose:
             a.append("--no-duration-gate")
         return c.py(*a)
@@ -1088,6 +1108,9 @@ class Voice(Step):
                 m = re.search(r"Gemini 估计 \$([\d.]+)", out)
                 if m:
                     est["播客"] = round(float(m.group(1)) * 1.3, 3)
+                    w = re.search(r"甲 (\d+) 秒、乙 (\d+) 秒", out)
+                    if w and int(w.group(1)) + int(w.group(2)):
+                        est["男声"] = round(est["播客"] * int(w.group(2)) / (int(w.group(1)) + int(w.group(2))), 3)
             else:
                 rc, out = c.quiet(c.py(PIPE / "tts.py", pod, "--plan", "--host", "Shirley", "--style-map", pod))
                 m = re.search(r"估计 ([\d.]+) 分钟\s*$", out.strip(), re.M)
@@ -1108,6 +1131,8 @@ class Voice(Step):
         if d.get("小米主声音"):
             r = d["接应"]
             lines.append("声音：小米（主声音，MiMo 复刻，不花钱；%s）；谷歌接应：%s（%s）" % (d["原因"], "能用" if r["能用"] else "不能用", r["原因"]))
+            if d.get("男声"):
+                lines.append("周日男声 Dylan：%s（%s）" % ("谷歌原声" if d["男声"]["用谷歌"] else "这一期也用小米", d["男声"]["原因"]))
         elif d["用备用"]:
             lines.append("声音：整期改走 MiMo 备用（%s）；Gemini 预算 0" % d["原因"])
         elif von:
@@ -1116,7 +1141,8 @@ class Voice(Step):
         else:
             lines.append("声音：主声音（Gemini）；这一期播客最多 $%.3f，视频：关，不配视频旁白（本月已记 $%.2f / 上限 $%.2f）"
                          % (d["播客预算"], d["本月已记"], d["上限"]))
-        lines.append("播客：" + c.show(self.pod_cmd(c, d["用备用"], d["播客预算"], False)))
+        _, who, usd, _ = self.order(d)[0]
+        lines.append("播客：" + c.show(self.pod_cmd(c, who, usd, False)))
         wait = von and self.wait_for_director(c, d)[0]
         lines.append("视频旁白：" + (VOICE_VIDEO_OFF if not von else "%s，只做配音前检查：%s" % (NARR_WAIT, c.show(self.lint_cmd(c))) if wait
                                   else c.show(self.vid_cmd(c, d["用备用"], d["视频预算"]))))
@@ -1173,15 +1199,26 @@ class Voice(Step):
                          ((c.state.step("revise") or {}).get("附加") or {}).get("放宽时长"))
             # ---- 播客
             pod_ok, engine = False, "MiMo 备用" if d["用备用"] else "主声音"
-            say_who = {True: "小米", False: "谷歌接应"} if d.get("小米主声音") else {True: "备用", False: "主声音"}
+            say_who = {True: "小米", False: "谷歌接应", "甲": "小米"} if d.get("小米主声音") else {True: "备用", False: "主声音"}
             for attempt, backup, usd, _ in self.order(d):
                 t0 = time.time()
+                if attempt > 1 and usd:                  # 前一次可能已经花了谷歌的钱（周日男声），从这一期、本月的上限里扣掉
+                    usd = round(max(0.0, min(usd, c.budget - c.ledger.issue_total("Gemini"), c.ledger.status()["剩下美元"])), 3)
                 rc, out = c.run(self, self.pod_cmd(c, backup, usd, loose),
-                                "播客·%s" % ("MiMo 备用" if backup else "主声音"))
+                                "播客·%s" % ("女声小米、男声谷歌" if backup == "甲" else "MiMo 备用" if backup else "主声音"))
                 spent = self.spend(c, "播客", speech / "usage.json", t0)
                 kind = None if rc == 0 else self.classify(out)
                 if rc == 0 or (kind == "配完时长" and (speech / "episode.mp3").exists()):
                     pod_ok, engine = True, "MiMo 备用" if backup else "主声音"
+                    if d.get("男声"):                     # 男声实际用了谁：配音程序自己中途换过的，记在它的 qc.json 里
+                        sw = ((read_json(speech / "qc.json", {}) or {}).get("整集") or {}).get("改用备用声音") or {}
+                        him = "谷歌" if backup is not True and "乙" not in sw else "小米"
+                        extra["男声实际"] = him
+                        engine = "MiMo（男声谷歌）" if backup and him == "谷歌" else engine
+                        if him == "小米":
+                            warns.append("这一期 Dylan 用的是小米的声音：%s" % (
+                                str((sw.get("乙") or {}).get("原因") or "")[:80] if backup is not True else d["男声"]["原因"]
+                                if not d["男声"]["用谷歌"] else "女声小米、男声谷歌那一遍没配成"))
                     if kind == "配完时长":
                         warns.append("播客配完的实际时长不在区间里（音频已配好，请人工听一下长短）")
                     break
@@ -1208,6 +1245,8 @@ class Voice(Step):
             # 视频开关关着：一次都不试（循环不进），下面记"不配（视频：关）"
             for attempt, backup, _, usd in (self.order(d) if von and not wait else ()):
                 t0 = time.time()
+                if attempt > 1 and usd:
+                    usd = round(max(0.0, min(usd, c.budget - c.ledger.issue_total("Gemini"), c.ledger.status()["剩下美元"])), 3)
                 rc, out = c.run(self, self.vid_cmd(c, backup, usd),
                                 "视频旁白·%s" % ("MiMo 备用" if backup else "主声音"))
                 spent = self.spend(c, "视频旁白", c.p(VIDEO_VOICE) / "usage.json", t0)

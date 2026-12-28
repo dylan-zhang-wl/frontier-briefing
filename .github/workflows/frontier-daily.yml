@@ -24,7 +24,7 @@
 #   第 4–9 步   选题 → 事件卡 → 写稿 → 稿子检查 → 独立审读 → 改稿：交给 claude -p，
 #               它按 cloud/任务说明_云端.md 派写稿、审读两个子代理（和 mini 上每天早上那套一样）。事件卡用 MiMo。
 #   第 10–17 步（选"17"时）配图（正式：私有仓库用 Codex 先画，画不成的用程序封面；测试：只试画 1 张，其余用程序封面）
-#               → 配音（正式：Gemini 主声音，每期 $0.6；测试：MiMo 备用声音、Gemini 预算 0）→ 混音 → 网页 → 视频
+#               → 配音（正式：2027-01-01 起小米为主、周日男声和接应用 Gemini，每期最多 $1.2；2026 年 Gemini 主声音，每期 $0.6；测试：MiMo 备用声音、Gemini 预算 0）→ 混音 → 网页 → 视频
 #               → 再组装 → 验收 → 报告。转写用 cloud/whisper_standin（mlx_whisper 的同名替身，内部是 faster-whisper），
 #               Chrome 用软件渲染（SwiftShader）。预览 MP4 能录就录，录不成退回只出关键帧总览。
 #   审片        另一个只读的 claude -p，按 文档/方案/每日审片.md（云端版）审，只许写 审片.md、审片结论.json。
@@ -40,7 +40,7 @@
 #   由 video3_director.run_claude 去掉 MiMo、Gemini、STATE_REPO_TOKEN（它只有读写文件的工具，没有命令行）。
 #   这个仓库里没有 Cloudflare、邮件、Codex 的钥匙。
 #   MiMo 备用（2026-11-17 加，见下一段）那两步只拿 MiMo 的两把钥匙（MIMO_API_KEY、MIMO_BASE_URL），没有 Claude、Gemini、STATE_REPO_TOKEN。
-# Gemini 三档（输入 gemini）：off 测试默认，不用；trial 只试配一句；default 正式，程序默认每期 $0.6、月上限 $10。
+# Gemini 三档（输入 gemini）：off 测试默认，不用；trial 只试配一句；default 正式，每期 $0.6（2027-01-01 起 $1.2）、月上限 $10。
 # MiMo 备用（2026-11-17 加；用户定：备用那天只出播客和网页，不出视频；Claude 审片跑不了时由 MiMo 审片）：
 #   第 4–9 步、审片那两次 claude -p 退出码不是 0 时，跑 cloud/claude_down.py 认一下是不是"Claude 不能用"（登录失效、额度用完）。
 #   仓库变量 FD_MIMO_BACKUP 写 on 才切：认出来就把那一步交给 MiMo——写稿交给"第 4–9 步备用：MiMo"（cloud/backup_writer.py --no-video），
@@ -325,7 +325,14 @@ jobs:
           OFFLINE_FLAG=""
           # Gemini：只有 default（正式）才给配音那段令牌和预算；off、trial 整期都走 MiMo 备用、预算 0
           GEMINI="${IN_GEMINI:-default}"
+<<<<<<< HEAD
           if [ "$GEMINI" = "default" ]; then VOICE_FLAGS="--budget-usd 0.6"; else VOICE_FLAGS="--budget-usd 0"; fi
+=======
+          # 每期上限：2026 年 0.6 美元；2027-01-01 那一期起 1.2（12-28 用户定：谷歌 1 月涨价一倍，不提的话小米没配成时接不住一整期）。
+          # 平时小米不花钱，只有周日男声（约 0.33）和谷歌接应用得到；每月上限不变，在 pipeline/voice_profile.json
+          CAP=1.2; [[ "$DAY" < "2027-01-01" ]] && CAP=0.6
+          if [ "$GEMINI" = "default" ]; then VOICE_FLAGS="--budget-usd $CAP"; else VOICE_FLAGS="--use-backup --budget-usd 0"; fi
+>>>>>>> maint-1228-voice
           {
             echo "day=$DAY"; echo "from_step=$FROM_STEP"; echo "fetch=$FETCH"; echo "write=$WRITE"; echo "produce=$PRODUCE"
           } >> "$GITHUB_OUTPUT"
@@ -874,7 +881,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 200
         env:
-          MIMO_API_KEY: drill-deliberately-invalid
+          MIMO_API_KEY: ${{ secrets.MIMO_API_KEY }}
           MIMO_BASE_URL: ${{ secrets.MIMO_BASE_URL }}
           # 第 14 步的视频导演（site/tools/video3_director.py）要调 claude -p；它只给导演 Read、Write、Edit、Glob、Grep，没有命令行
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
