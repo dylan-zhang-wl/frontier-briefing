@@ -395,6 +395,7 @@ class Select(Step):
 
 # ================================================================ 5 事件卡
 CARDS_REFUSED = "03_事件卡/被拒.json"
+CARDS_BROKEN = "03_事件卡/没做成.json"
 
 
 class Cards(Step):
@@ -405,7 +406,7 @@ class Cards(Step):
     check_text = ("逐字核对（run_mimo.py 的 verify：每条事实、数字、原话的原文片段要在材料里找到，找不到的自动删掉）；"
                   "选题里每条都有卡；卡里通过核对的条数")
     fix_text = ("核对不上的条目自动删（现行）；整张卡没有通过核对的事实：提醒降为快讯或换题；"
-                "MiMo 出错再跑一次，还不行停下来叫人；MiMo 的内容审查不肯做某一张时，停下等写稿的会话照同一份指令补那一张，"
+                "MiMo 出错再跑一次；还不行，或者 MiMo 的内容审查不肯做某一张时，停下等写稿的会话照同一份指令补那几张，"
                 "补的卡一样逐字核对。离线时不能做卡")
 
     def outputs(self, c):
@@ -421,9 +422,15 @@ class Cards(Step):
         return ["运行：" + c.show(self.rm(c, "cards")) + "（MiMo，免费期；约 2–5 分钟）",
                 "再运行：" + c.show(self.rm(c, "assemble")) + "（程序，写 04_文稿/写稿输入.json）"]
 
+    def by_hand(self, c, ids, why):
+        return R(WAITING, "%s：%s，等会话补" % (why, "、".join(ids)), todo=[
+            "照 pipeline/prompts/事件卡.md，只用 03_事件卡/材料/<编号>.json 里的文字，把这几张卡写成 JSON：",
+            *["  %s → %s" % (i, rel(c.p("03_事件卡/会话补卡/%s.json" % i))) for i in ids],
+            "每条的 quote 逐字抄材料原文（程序会核对，对不上的自动删）；写完再运行：%s" % c.again()])
+
     def run(self, c, how):
         warns = []
-        if how == "adopt" and read_json(c.p(CARDS_REFUSED), []):
+        if how == "adopt" and (read_json(c.p(CARDS_REFUSED), []) or read_json(c.p(CARDS_BROKEN), [])):
             how = "run"                                  # 上次还缺卡：旧的产出不能直接采纳
         if how == "run":
             if c.offline:
@@ -436,11 +443,12 @@ class Cards(Step):
                     break
                 lack = read_json(c.p(CARDS_REFUSED), []) or []
                 if rc == 3 and lack:                     # run_mimo.py 的 NEED_HAND：别的卡都好了，只差 MiMo 不肯做的
-                    return R(WAITING, "MiMo 的内容审查不肯做 %d 张卡：%s，等会话补" % (len(lack), "、".join(lack)), todo=[
-                        "照 pipeline/prompts/事件卡.md，只用 03_事件卡/材料/<编号>.json 里的文字，把这几张卡写成 JSON：",
-                        *["  %s → %s" % (i, rel(c.p("03_事件卡/会话补卡/%s.json" % i))) for i in lack],
-                        "每条的 quote 逐字抄材料原文（程序会核对，对不上的自动删）；写完再运行：%s" % c.again()])
+                    return self.by_hand(c, lack, "MiMo 的内容审查不肯做 %d 张卡" % len(lack))
             else:
+                lost = read_json(c.p(CARDS_BROKEN), []) or []
+                if lost:                                 # 12-28 加：MiMo 连不上、超时这类，原来整期停；材料都存好了，也交给会话补
+                    lack = lost + [i for i in read_json(c.p(CARDS_REFUSED), []) or [] if i not in lost]
+                    return self.by_hand(c, lack, "MiMo 两次都没做成 %d 张卡（%s）" % (len(lack), "；".join(key_lines(out, 1))[:80]))
                 return R(FAILED, "MiMo 做事件卡两次都没成功，停下来叫人：" + "；".join(key_lines(out, 3)))
             tok, calls = mimo_tokens_since(c.p("03_事件卡/mimo_用量.json"), since)
             c.ledger.add(self.name, "MiMo", 0.0, rel(c.p("03_事件卡/mimo_用量.json")), "免费期，只记 token", token数=tok, 次数=calls)
