@@ -196,7 +196,7 @@ jobs:
     needs: claim
     if: needs.claim.outputs.run_issue == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 360        # GitHub 自带机器的上限（6 小时）：写稿最多 150、制作最多 200（第 14 步含视频导演，最坏约 1 小时）、审片最多 60；
+    timeout-minutes: 360        # GitHub 自带机器的上限（6 小时）：写稿最多 150、制作最多 240（12-28 从 200 放宽：小米当主声音录得久，实测工作日 75 分钟、周日约 105，最慢算下来约 180；第 14 步含视频导演，最坏约 1 小时）、审片最多 60；
                                 # MiMo 备用那天（不出视频）：备用写稿过了 job 开始后 200 分钟不再新开 MiMo 调用，MiMo 审片最多 60
                                 # （那一步开始 40 分钟后、job 开始 330 分钟后都不再新开 MiMo 调用；11-17 晚从 45／28 放宽）
     # 正式运行（含接着跑）同一组 frontier-daily：一次只跑一个，免得两期同时配音。（排队组只在本仓库里算；发布在私有仓库的
@@ -875,7 +875,7 @@ jobs:
         id: produce
         if: steps.day.outputs.produce == 'true'
         continue-on-error: true
-        timeout-minutes: 200
+        timeout-minutes: 240
         env:
           MIMO_API_KEY: ${{ secrets.MIMO_API_KEY }}
           MIMO_BASE_URL: ${{ secrets.MIMO_BASE_URL }}
@@ -941,7 +941,7 @@ jobs:
         id: produce2
         if: always() && steps.again.outputs.need == 'true'
         continue-on-error: true
-        timeout-minutes: 170
+        timeout-minutes: 240     # 真正管它的是下面的 END（开工后 5 小时 15 分掐断），这里只兜底
         env:                        # 和"第 10–17 步"那一步一样，只多 FD_VOICE_FIRST、STEP、END，令牌换成新的
           MIMO_API_KEY: ${{ secrets.MIMO_API_KEY }}
           MIMO_BASE_URL: ${{ secrets.MIMO_BASE_URL }}
