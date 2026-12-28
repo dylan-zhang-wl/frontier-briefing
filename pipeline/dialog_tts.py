@@ -115,6 +115,7 @@ import podcast_mix as M          # noqa: E402
 import tts                       # noqa: E402
 import tts_engines as E          # noqa: E402
 import tts_qc as Q               # noqa: E402
+import sentence_patch as SP      # noqa: E402  （MiMo：只补念错的那一句）
 import voice_print as VP         # noqa: E402  （音色把关；模型用到才加载，装不上就只记"未判"）
 
 # ============================ 可改区 ============================
@@ -890,6 +891,59 @@ def qc_batch(run, recs, units_by_index):
 # ---------------------------------------------------------------- 后期
 
 
+PATCH_ROUNDS = 2          # 一轮最多补几回句子（每回换着底条，把念错的句子都补一遍）
+PATCH_TRIES = {"乙": 4}   # 乙（Dylan）一句最多补 4 次：他的 MiMo 复刻念 Anthropic，单录 8–12 遍里错 6–12 遍，多试也多半白试（12-28 量）
+
+
+def patch_turns(run, tg, units, takes, pick, measure, refs, gate, chks):
+    """整轮重录都做完以后，MiMo 还念错的轮（多半是英文名）：只补念错的那一句，接回选中的那条（12-28 加，和单人播客同一套
+    tts._Taker.patch、同一个开关"只重录念错的句子"）。整轮重录碰运气，一轮里几个名字很难一次全对；一句一句碰容易得多。
+    补成的当新的一条放进 takes，再由 pick 挑。时间不够就停。返回 {轮: {"补了", "结果"}}。"""
+    out = {}
+    if not (tg and SP.switch()[0]):
+        return out
+    todo = [u for u in units if u["cfg"].engine == "mimo" and pick(takes[u["index"]])["qc"].get("需重录")]
+    todo.sort(key=lambda u: bool(Q.rare_only(pick(takes[u["index"]])["qc"])))      # 听写本来就拼不准的生僻名字排后面
+    if todo:
+        run.log(f"  补句子：{len(todo)} 轮还有念错的，只补那一句")
+    for u in todo:
+        i, tk = u["index"], tts._Taker(run.ledger, run.fresh, True, 0, run.log, gate, patching=True)
+        tk.engine, tk.mimo, tk.total, tk.at = run.engine(u["cfg"]), True, 1, 1
+        tk.in_context = True
+        tk.tries = PATCH_TRIES.get(u["speaker"], SP.FREE_TRIES)
+        ref, chk = refs.get(i) or {}, chks.get(u["speaker"])
+
+        def quick(x):
+            v = Q.pitch_verdict(Q.pitch_stats(x["raw"]), ref.get("音高Hz"), gate["允许偏差半音"], gate["有声不足秒不判"])
+            return {"音高": v, **({"音色": chk.segment(x["raw"])} if chk is not None else {})}
+
+        def line(x):                               # 音高、音色、语速这几道线过没过：只拿和选中那条一样好的当底条
+            return bool((x.get("音高") or {}).get("超出")), tts.timbre_failed(x), tts.rate_failed(x), bool((x.get("跑偏") or {}).get("跑偏"))
+        said = []
+        for _ in range(PATCH_ROUNDS):
+            best = pick(takes[i])
+            if not best["qc"].get("需重录"):
+                break
+            if tg.fit(tk.tries) < tk.tries:
+                said.append("时间不够，没补")
+                break
+            base = [dict({k: v for k, v in x.items() if k != "语速判"}, take=x["take"] + 1) for x in takes[i] if line(x) == line(best)]
+            new, why = tk.patch(u["cfg"], u["text"], u["est"], base, "", i, quick)
+            said.append(why)
+            if not new:                            # 这条底条没补成（比如接完音高超出）：还有别的底条就换一条再试
+                if why == "没有能当底条的":
+                    break
+                continue
+            rec = {**{k: v for k, v in new.items() if k not in ("seconds", "finish", "音高", "音色")}, "take": max(x["take"] for x in takes[i]) + 1,
+                   "usage": {"seconds_audio": new["seconds"], "cost_usd": 0.0, "本次新调用": True, "补录": sum(r["录了几次"] for r in new["句子补录"]["换了"])}}
+            measure(rec, u)
+            takes[i].append(rec)
+        left = pick(takes[i])["qc"]
+        out[i] = {"录了几条": len(tk.calls), "说明": said, "还念错": left["原因"] if left.get("需重录") else []}
+        run.log(f"    {u['speaker']} 第{i + 1}轮：{'；'.join(said)}" + ("；还有念错的" if out[i]["还念错"] else "；念对了"))
+    return out
+
+
 def decode(raw, tempo=None):
     """任意音频 → 24 kHz 单声道 float64；tempo 给了就用 atempo 加快（不改音高）。"""
     af = f"atempo={tempo:.4f}" if tempo and abs(tempo - 1) > 1e-3 else "anull"
@@ -1316,6 +1370,8 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
         r_ = (speakers[u["speaker"]].ref or {}).get("语速")
         return round(r_ * (u.get("style_rec") or {}).get("语速系数", 1.0), 3) if r_ else None
 
+    patched = {}                          # MiMo 补过句子的轮（patch_turns）
+
     def voice_all():
         """第 1 步：配音、对稿、不过就重录；音高把关；MiMo 跑偏把关。返回 (units, by_index, takes, refs, pitch_info)。"""
         units = plan_units(chapters, speakers, styles, palette=palette)
@@ -1538,6 +1594,8 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                     info = pitch_info.setdefault(ui, {})
                     info[key_] = info.get(key_, 0) + 1
                     measure(rec, by_index[ui])
+        if qc:
+            patched.update(patch_turns(run, tg, units, takes, pick, measure, refs, gate, chks))
         for u, _ in left:                                 # 念错、漏念类没排上的；把关重录时碰巧录好了的不算
             q_ = pick(takes[u["index"]])["qc"]
             if q_["需重录"]:
@@ -1595,13 +1653,15 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                      **({"跑偏把关": best["跑偏"]} if best.get("跑偏") else {}),
                      **({"音色": best["音色"]} if best.get("音色") else {}),
                      **({"音色需人工听": True} if tts.timbre_failed(best) else {}),
+                     **({"补句子": patched[u["index"]]} if u["index"] in patched else {}),
                      "各条": [{"第几条": r["take"] + 1, "原始音频": str(r["raw"]), "原始秒数": r["usage"]["seconds_audio"],
                                "本次新调用": r["usage"].get("本次新调用"),
                                **({k: v for k, v in r["qc"].items()} if qc else {}),
                                **({"音高": r["音高"]} if r.get("音高") else {}),
                                **({"跑偏": r["跑偏"]} if r.get("跑偏") else {}),
                                **({"音色": r["音色"]} if r.get("音色") else {}),
-                               **({"语速判": r["语速判"]} if r.get("语速判") else {})} for r in tk]})
+                               **({"语速判": r["语速判"]} if r.get("语速判") else {}),
+                               **({"句子补录": r["句子补录"]} if r.get("句子补录") else {})} for r in tk]})
         late_ = time_rec.get(u["index"])
         if late_:
             rows[-1]["因时间没重录"] = late_

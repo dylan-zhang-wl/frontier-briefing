@@ -163,7 +163,7 @@ class Retakes(T.Base):
         self.assertEqual([x["原稿"] for x in best["qc"]["英文读音"]], ["hugging face"])
 
     def test_heard_right_alone(self):
-        """补的那句单独听写是对的，接回整块又被拼错：同一段录音，算念准，不再重录；没补过的地方拼错照旧算错。"""
+        """工作日播客：补的那句单独听写是对的，接回整块又被拼错，同一段录音，算念准，不再重录；没补过的地方拼错照旧算错。"""
         self.after = NAMED.replace("Anthropic", "amphropik")
         _, best, _ = self.go(lambda n, t: {"say": t.replace(*WRONG)} if n == 0 else {})
         self.assertEqual(len(self.e.texts), 2)
@@ -171,6 +171,20 @@ class Retakes(T.Base):
         self.assertEqual(best["qc"]["英文读音_单句听写对"], [{"原稿": "anthropic", "转写": "amphropik"}])
         r = Q.check(NAMED, self.after, latin=True)
         self.assertTrue(Q.heard_alone(r, lambda x: False)["需重录"])
+
+    def test_dialogue_wants_it_right_in_place(self):
+        """周日对谈（in_context）：单独听对、放回整段听错，不算念准；接着试到上限，再不行整块重录。"""
+        self.after = NAMED.replace("Anthropic", "amphropik")
+        init = tts._Taker.__init__
+
+        def strict(self_, *a, **k):
+            init(self_, *a, **k)
+            self_.in_context = True
+        with mock.patch.object(tts._Taker, "__init__", strict):
+            _, best, _ = self.go(lambda n, t: {"say": t.replace(*WRONG)} if n == 0 else {})
+        self.assertGreaterEqual(sum(len(t) < 30 for t in self.e.texts), SP.FREE_TRIES)
+        self.assertNotIn("英文读音_单句听写对", best["qc"])
+        self.assertFalse(best.get("句子补录") or best["qc"]["需重录"])
 
     def test_pitch_before_names(self):
         """挑条：音高超线、字全对的，排在音高合适、只差一个英文名的后面；真漏了数字的仍排最后。"""
@@ -282,6 +296,17 @@ class Retakes(T.Base):
         self.assertEqual([len(t) > 30 for t in self.e.texts].count(True), 2)
         self.assertLessEqual(len(self.e.texts), 2 + 2 * SP.RARE_TRIES)
 
+    def test_must_be_right_in_context_too(self):
+        """单独听对了、放回整段又听错：不算补好，接着试下一条；两边都对的才用。"""
+        n = []
+
+        def still(self_, *a):
+            n.append(1)
+            return len(n) < 3
+        with mock.patch.object(tts._Taker, "_still_wrong", still):
+            _, best, _ = self.go(lambda i, t: {"say": t.replace(*WRONG)} if i == 0 else {})
+        self.assertEqual((len(n), best["句子补录"]["换了"][0]["录了几次"], best["qc"]["需重录"]), (3, 3, False))
+
     def test_old_limit_when_late(self):
         self.go(lambda n, t: {"say": t.replace(*WRONG)}, patching=False, after=1)
         self.assertEqual(self.e.texts, [QUOTED] * 2)
@@ -314,6 +339,50 @@ class RangeDash(unittest.TestCase):
         self.assertEqual(Q.range_dash("型号 GPT-6 和 8 至 10 分钟", "GPT-6，2026-12-28，8-10"), "GPT-6，2026-12-28，8至10")
 
 
+class PatchTurns(unittest.TestCase):
+    """12-28：周日对谈里 MiMo 念错英文名的轮，最后只补念错的那一句（12-27 整期 12 处 Anthropic 只对 4 处）。"""
+
+    def go(self, first, patch, fit=99, on=True, engine="mimo"):
+        import dialog_tts as D
+        ok = {"需重录": False, "原因": []}
+        rec = lambda t, q: {"take": t, "raw": "x%d.wav" % t, "key": "k%d" % t, "qc": q, "usage": {"seconds_audio": 9.0}, "音高": {"超出": False, "偏差半音": 0.1}}
+        takes, asked = {3: [rec(i, q) for i, q in enumerate(first)]}, []
+
+        def fake(self_, cfg, text, est, base, tag, block, measure):
+            asked.append([b["take"] for b in base])
+            q = patch.pop(0)
+            return (None, "没成") if q is None else ({"take": 9, "raw": "y", "key": "p", "seconds": 9.5, "qc": q, "finish": "句子补录",
+                                                     "句子补录": {"底条": 1, "换了": [{"录了几次": 2}]}, "音高": {"旧": 1}}, "第 1 条换了 1 处")
+        run = mock.Mock(fresh=False, log=lambda *_: None)
+        tg = mock.Mock(fit=lambda n: min(n, fit))
+        u = {"index": 3, "cfg": mock.Mock(engine=engine), "text": NAMED, "est": 9.0, "speaker": "乙"}
+        with mock.patch.object(tts._Taker, "patch", fake), mock.patch.object(D.SP, "switch", lambda: (on, "")):
+            out = D.patch_turns(run, tg, [u], takes, lambda t: tts.pick_take(t, True), lambda r, u: r.update(音高={"超出": False, "偏差半音": 0.0}),
+                                {}, GATE_, {})
+        return takes[3], asked, out, ok
+
+    BAD = {"需重录": True, "原因": ["英文读音"], "字错率": 0.02, "最长多出": 0, "最长少掉": 0, "英文读音": [{"原稿": "anthropic", "转写": "antropic", "像": 0.9, "常见": True}]}
+    OK = {"需重录": False, "原因": [], "字错率": 0.01, "最长多出": 0, "最长少掉": 0}
+
+    def test_patched_take_is_added_and_measured(self):
+        t, asked, out, _ = self.go([self.BAD, self.BAD], [self.OK])
+        self.assertEqual((len(t), t[-1]["take"], asked), (3, 2, [[1, 2]]))
+        self.assertEqual((t[-1]["音高"], t[-1]["usage"]["seconds_audio"]), ({"超出": False, "偏差半音": 0.0}, 9.5))      # 重新量过
+        self.assertIs(tts.pick_take(t, True), t[-1])
+        self.assertEqual(out[3]["还念错"], [])
+
+    def test_second_round_then_stop(self):
+        t, asked, out, _ = self.go([self.BAD], [self.BAD, None])
+        self.assertEqual((len(t), len(asked), out[3]["还念错"]), (2, 2, ["英文读音"]))
+
+    def test_left_alone(self):
+        for kw in ({"on": False}, {"engine": "gemini"}):
+            self.assertEqual(self.go([self.BAD], [], **kw)[1:3], ([], {}), kw)
+        self.assertEqual(self.go([self.OK], [])[1:3], ([], {}))
+        self.assertEqual(self.go([self.BAD], [], fit=3)[2][3]["说明"], ["时间不够，没补"])
+
+
+GATE_ = {"允许偏差半音": 1.5, "有声不足秒不判": 1.0}
 del T.Base      # 只借它的假引擎，别在这里把那边的测试再跑一遍
 
 if __name__ == "__main__":

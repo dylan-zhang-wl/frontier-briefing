@@ -80,6 +80,7 @@ class Base(unittest.TestCase):
         self.after = None                       # 接好的整块，转写时多出来的毛病
         ps = [mock.patch.object(tts, "CACHE", Path(self.t.name)), mock.patch.object(Q, "transcribe", self.transcribe),
               mock.patch.object(Q, "transcribe_words", self.words),
+              mock.patch.object(Q, "transcribe_many", lambda items: {str(w): Q.transcribe(w, d) for w, d in items}),
               mock.patch.object(SP, "MIN_GROUP_S", 2.0),                  # 测试稿每句只有三秒左右；带邻句的规矩在 Parts.test_groups 里测
               mock.patch.dict(os.environ, {"FD_QC_NUMBERS": "on", "FD_QC_ASR2": "off", "FD_SENTENCE_PATCH": "on"})]
         for p in ps:

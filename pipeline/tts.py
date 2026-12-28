@@ -1031,6 +1031,9 @@ class _Taker:
         self.patched = set()              # 花钱补过句子的块，每块最多补一轮：补不成就照旧整块重录，不来回花钱
         self.tried, self.said_ok = {}, {}  # MiMo 补句子：{这句: 录到第几条了}、{这句: [对稿通过的第几条]}
         self.ahead = {}                   # 先一起录好的（_prefetch）：{内容指纹: 平均一条用了几秒}
+        self.hyps = {}                    # 补句子时几条一起听写好的：{内容指纹: 转写}（_hear）
+        self.tries = SP.FREE_TRIES        # MiMo 一句最多补几次
+        self.in_context = False           # 补好的句子放回整段再听写一遍，两遍都对才算：只有周日对谈开（工作日播客两种听写量出来一致，没必要）
         self.mimo, self.walls = False, []      # 12-28：MiMo 查英文读音、多重录几次（看时间）；walls：每条新录的连对稿用了几秒
 
     total = None                          # 一共几块；只有单人播客（make_episode）写，别处不多录
@@ -1067,6 +1070,18 @@ class _Taker:
             got = [k for k in ex.map(go, todo.items()) if k]
         self.ahead.update({k: (time.monotonic() - t0) / len(got) for k in got})
         self.log(f"    同时录 {len(todo)} 条：成了 {len(got)} 条，用时 {time.monotonic() - t0:.0f} 秒")
+
+    def _hear(self, keys):
+        """几条短句一起听写：一次进程只载入一回模型，比一条一条快得多。出错就算了，_judge 会逐条再听。"""
+        raws = {k: CACHE / "chunks" / f"{k}.wav" for k in keys if k not in self.hyps}
+        raws = {k: r for k, r in raws.items() if r.exists()}
+        if not self.qc or len(raws) < 2:
+            return
+        try:
+            got = Q.transcribe_many([(r, CACHE / "whisper" / k) for k, r in raws.items()])
+        except Exception:      # noqa: BLE001
+            return
+        self.hyps.update({k: got[str(r)] for k, r in raws.items()})
 
     @staticmethod
     def _keep(key, wav, usage):
@@ -1134,6 +1149,8 @@ class _Taker:
             if not usage.get("本次新调用") and done.exists():
                 hyp = (json.loads(done.read_text(encoding="utf-8")).get("text") or "").strip()
                 done.touch()
+            elif key in self.hyps:
+                hyp = self.hyps[key]
             else:
                 hyp = Q.transcribe(raw, wdir)
             res = Q.check(spoken(text), hyp, seconds, est, latin=self.mimo)
@@ -1174,6 +1191,19 @@ class _Taker:
         except Exception as e:      # noqa: BLE001
             return None, f"补的时候出错（{type(e).__name__}：{str(e)[:120]}）"
 
+    def _still_wrong(self, x, span, y, units, text, a, z):
+        """MiMo 补的一句放回整段再听写一遍，这几句里的英文名还错不错（12-28 加：12-27 整期对谈，单独听都对，
+        放回去整段听，女声 3 处全又写成 anthrobic 一类，另一遍整期听写也这么写——念得在对错之间，只听一遍会放过）。"""
+        if not (self.mimo and self.in_context):
+            return False
+        whole, _ = SP.splice(x, [span], [y])
+        key = hashlib.sha1(whole.tobytes()).hexdigest()[:20]
+        raw = CACHE / "chunks" / f"{key}.wav"
+        SP.write_wav(raw, whole)
+        hyp = Q.transcribe(raw, CACHE / "whisper" / key)
+        raw.unlink(missing_ok=True)               # 只为听写写的临时文件
+        return any(SP.latin_in(units, {"英文读音": [e]}, spoken, a, z) for e in Q.latin_misreads(spoken(text), hyp) if e["常见"])
+
     def _patch(self, cfg, text, est, takes, tag, block, measure=None):
         """只重录念错的那几句、接回底条（sentence_patch.py 文件头）。返回 (新的一条或 None, 一句话)。预算不够、接不好都不报错。"""
         if self.mimo and not self._early():
@@ -1208,7 +1238,7 @@ class _Taker:
             old = SP.region(x, span)
             near = [SP.region(x, (ends[k], ends[k + 1])) if 0 <= k < len(units) else None for k in (a - 1, z + 1)]
             had, near_miss = SP.latin_in(units, base["qc"], spoken, a, z), None
-            tries = SP.RARE_TRIES if Q.rare_only(base["qc"]) else SP.FREE_TRIES if self.mimo else SP.TRIES
+            tries = SP.RARE_TRIES if Q.rare_only(base["qc"]) else self.tries if self.mimo else SP.TRIES
             ks = list(range(tries))
             if self.mimo:                      # 换了底条再补同一句：先用上次念对的，再录新的，念错的那几条不重试
                 ks = self.said_ok.get(piece, []) + [self.tried.get(piece, 0) + i for i in ks]
@@ -1218,6 +1248,7 @@ class _Taker:
                     break
                 if self.mimo and m % MIMO_WORKERS == 0:
                     self.prefetch([(cfg, piece, i) for i in ks[m:m + MIMO_WORKERS]])
+                    self._hear([_key(cfg, piece, i) for i in ks[m:m + MIMO_WORKERS]])
                 got = self._clip(cfg, piece, pest, k, tag, block, soft=True, mark={"句子补录": f"{a + 1}–{z + 1} 句"})
                 if got is None:
                     why = "预算不够"
@@ -1239,6 +1270,9 @@ class _Taker:
                             near_miss = (left, rec, y)      # 一句里两个名字，念准了一个：没有全对的就用它
                     elif timbre_failed(j):
                         good, rec["不合适"] = False, "音色不像"
+                    elif had and self._still_wrong(x, span, y * 10 ** (rec["增益dB"] / 20), units, text, a, z):
+                        good, rec["不合适"] = False, "单独听对了，放回整段又听错"
+                        near_miss = near_miss if near_miss and near_miss[0] == 0 else (0, rec, y)      # 都不行时用它：总比原来那句强
                     elif self.mimo and k not in self.said_ok.setdefault(piece, []):
                         self.said_ok[piece].append(k)
                 if good and (best is None or SP.misfit(rec) < SP.misfit(best[0])):
