@@ -91,6 +91,8 @@ def over90_note(c, st):
     ran, whole, used, tracks, main = backup_used(c, st)
     if not ran:
         return ""
+    if ((st["voice"].get("附加") or {}).get("决定") or {}).get("小米主声音"):
+        return "——本月剩的钱不够谷歌再录一整期了：小米万一没配成，这个月没有接应"
     if whole or len(used) >= tracks:
         return "——**本月剩的钱不够录一整期了，配音已改走 MiMo 备用**"
     if used:
@@ -151,7 +153,12 @@ def write(c, outcome, first, last):
         over90_note(c, st) if led["不够一期"] else ""))
     v = st["voice"].get("附加") or {}
     d = v.get("决定") or {}
-    if d.get("用备用"):
+    if d.get("小米主声音"):
+        got = str(v.get("播客", ""))
+        L.append("- 声音：小米（主声音）%s" % (
+            "没配成，谷歌接应也没成，这一期没有播客。" if got == "没配成" else "。" if got.startswith("MiMo") else
+            "没配成，**这一期播客由谷歌接应**，见第三节提醒。" if got.startswith("主声音") else "；这一次沿用已有的配音。"))
+    elif d.get("用备用"):
         if v.get("播客") == "没配成":
             L.append("- **配音改走 MiMo 备用**（%s），但备用也没配成，所以这一期没有播客。" % d.get("原因"))
         else:
