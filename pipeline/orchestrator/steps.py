@@ -393,6 +393,9 @@ class Select(Step):
 
 
 # ================================================================ 5 事件卡
+CARDS_REFUSED = "03_事件卡/被拒.json"
+
+
 class Cards(Step):
     no, key, name = 5, "cards", "事件卡"
     who = "MiMo 抽事实（免费）＋程序逐字核对"
@@ -401,7 +404,8 @@ class Cards(Step):
     check_text = ("逐字核对（run_mimo.py 的 verify：每条事实、数字、原话的原文片段要在材料里找到，找不到的自动删掉）；"
                   "选题里每条都有卡；卡里通过核对的条数")
     fix_text = ("核对不上的条目自动删（现行）；整张卡没有通过核对的事实：提醒降为快讯或换题；"
-                "MiMo 出错再跑一次，还不行停下来叫人（备用 Claude Sonnet 还没接）。离线时不能做卡")
+                "MiMo 出错再跑一次，还不行停下来叫人；MiMo 的内容审查不肯做某一张时，停下等写稿的会话照同一份指令补那一张，"
+                "补的卡一样逐字核对。离线时不能做卡")
 
     def outputs(self, c):
         return [CARDS, "03_事件卡/核对.md", "04_文稿/写稿输入.json"]
@@ -418,6 +422,8 @@ class Cards(Step):
 
     def run(self, c, how):
         warns = []
+        if how == "adopt" and read_json(c.p(CARDS_REFUSED), []):
+            how = "run"                                  # 上次还缺卡：旧的产出不能直接采纳
         if how == "run":
             if c.offline:
                 return R(FAILED, "离线模式不能调 MiMo 做事件卡")
@@ -427,8 +433,14 @@ class Cards(Step):
                 rc, out = c.run(self, self.rm(c, "cards"), "第 %d 次" % n)
                 if rc == 0 and c.p(CARDS).exists():
                     break
+                lack = read_json(c.p(CARDS_REFUSED), []) or []
+                if rc == 3 and lack:                     # run_mimo.py 的 NEED_HAND：别的卡都好了，只差 MiMo 不肯做的
+                    return R(WAITING, "MiMo 的内容审查不肯做 %d 张卡：%s，等会话补" % (len(lack), "、".join(lack)), todo=[
+                        "照 pipeline/prompts/事件卡.md，只用 03_事件卡/材料/<编号>.json 里的文字，把这几张卡写成 JSON：",
+                        *["  %s → %s" % (i, rel(c.p("03_事件卡/会话补卡/%s.json" % i))) for i in lack],
+                        "每条的 quote 逐字抄材料原文（程序会核对，对不上的自动删）；写完再运行：%s" % c.again()])
             else:
-                return R(FAILED, "MiMo 做事件卡两次都没成功（备用 Claude Sonnet 还没接上），停下来叫人：" + "；".join(key_lines(out, 3)))
+                return R(FAILED, "MiMo 做事件卡两次都没成功，停下来叫人：" + "；".join(key_lines(out, 3)))
             tok, calls = mimo_tokens_since(c.p("03_事件卡/mimo_用量.json"), since)
             c.ledger.add(self.name, "MiMo", 0.0, rel(c.p("03_事件卡/mimo_用量.json")), "免费期，只记 token", token数=tok, 次数=calls)
             rc, out = c.run(self, self.rm(c, "assemble"), "写稿输入")
@@ -443,6 +455,9 @@ class Cards(Step):
         miss = [e for e in want if e not in have]
         nfacts = sum(len(x.get("facts") or []) + len(x.get("numbers") or []) for x in cards)
         thin = [x.get("event_id") for x in cards if not (x.get("facts") or x.get("numbers"))]
+        by_hand = [x.get("event_id") for x in read_json(c.p("03_事件卡/cards.json"), []) or [] if x.get("_made_by")]
+        if by_hand:
+            warns.append("MiMo 不肯做、由会话补的卡：%s（原文片段照样逐字核对过）" % "、".join(by_hand))
         if miss:
             warns.append("选题里有 %d 条没有事件卡：%s" % (len(miss), "、".join(miss)))
         if thin:
