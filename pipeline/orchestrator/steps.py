@@ -976,7 +976,7 @@ class Voice(Step):
     no, key, name = 11, "voice", "配音"
     who = "Gemini（花钱）；备用 MiMo 复刻（免费）"
     adopt, stale_rerun = True, True
-    timeout = 5400
+    timeout = 7200          # 12-28 从 5400 放宽：小米当主声音，补录多的那次播客录了 69 分钟（大半是听写核对）。配音程序自己仍按 5400 秒安排，多出来的只当余量
     check_text = ("配音程序自己的把关：对稿（多念漏念、字错率）、音高、音色、句子级找平、语速、成片时长；"
                   "fd 另管钱：本月 Gemini 剩的钱不够录一整期就整期走 MiMo 备用，这一期最多花 --budget-usd")
     fix_text = ("Gemini 出错或超预算：换 MiMo 备用（Shirley、Dylan 自己的复刻）；备用也不行：这一期出'数据版'（网页不带播客），"

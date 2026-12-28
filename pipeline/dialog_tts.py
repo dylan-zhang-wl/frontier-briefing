@@ -143,7 +143,7 @@ MIMO_ODD = {"时长比": 1.5, "音高半音": 3.0, "最多再录": 3}
 
 # 用到 MiMo 备用声音时重录看剩余时间（2026-12-08 加；开关没写按关，关着时下面这些都不用）
 TIME_KEY, TIME_ENV = "备用声音重录看时间", "FD_BACKUP_TIME"
-TIME_LIMIT_S = 5400              # 总调度给配音这条命令的时限，要和 orchestrator/steps.py 的 Voice.timeout 一样（test_dialog_time.py 会查）
+TIME_LIMIT_S = 5400              # 这条命令自己按多久安排（12-28 起总调度到 7200 秒才掐，orchestrator/steps.py 的 Voice.timeout；至少留 15 分钟余量，test_dialog_time.py 会查）
 TIME_TAIL_S = 600                # 重录、对稿都完了以后，留给拼接、音色章判、响度、编码的时间。mini 11-08 对谈从末条配完到写完约 3–4 分钟
                                  # （含 10 条对稿）；12-08 mini 用 14 分钟假人声单跑后期 105 秒（不含音色章判、响度再校）；
                                  # 云端对谈没有跑完的 MiMo 记录，往宽里留

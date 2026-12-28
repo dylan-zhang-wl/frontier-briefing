@@ -362,7 +362,7 @@ class Switch(unittest.TestCase):
 
     def test_limit_matches_fd(self):
         from orchestrator import steps
-        self.assertEqual(D.TIME_LIMIT_S, steps.Voice.timeout)
+        self.assertLessEqual(D.TIME_LIMIT_S + 900, steps.Voice.timeout)
 
 
 if __name__ == "__main__":
