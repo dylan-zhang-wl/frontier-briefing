@@ -92,7 +92,7 @@ class KeepCards(unittest.TestCase):
             (t / "02_选题" / "x.json").write_text(json.dumps({"deep": {"card_id": "D1"}}), encoding="utf-8")
             made = []
 
-            def card(e):
+            def card(e, *_):
                 made.append(e["event_id"])
                 return {"event_id": e["event_id"]}, [], {"usage": {}, "seconds": 1}
             boom = mock.Mock(side_effect=RuntimeError("断了"))
