@@ -1481,11 +1481,12 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                     for rec in takes[ui]:
                         measure(rec, u)
                     best = pick(takes[ui])
-                    if best["音高"].get("超出") and extra[ui] < gate["最多再录"]:
+                    most = max(gate["最多再录"], Q.MIMO_RETAKES if tg and u["cfg"].engine == "mimo" else 0)      # 12-28：MiMo 开着"看时间"多录两次
+                    if best["音高"].get("超出") and extra[ui] < most:
                         want.append((u, len(takes[ui]), "音高"))
-                    elif tts.timbre_failed(best) and extra[ui] < gate["最多再录"]:
+                    elif tts.timbre_failed(best) and extra[ui] < most:
                         want.append((u, len(takes[ui]), "音色"))
-                    elif tts.rate_failed(best) and extra[ui] < gate["最多再录"]:
+                    elif tts.rate_failed(best) and extra[ui] < most:
                         want.append((u, len(takes[ui]), "语速"))
                     elif is_odd(best) and odd_n[ui] < MIMO_ODD["最多再录"]:
                         want.append((u, len(takes[ui]), "跑偏"))

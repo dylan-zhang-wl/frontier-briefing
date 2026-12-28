@@ -304,7 +304,7 @@ class Short(unittest.TestCase):
     def test_failed_retake_keeps_old_take(self):
         w = World(8, lambda i, t: 60, hz=lambda i, t: 2.0 if i == 4 else 0.0, fail=lambda i, t: t > 1)
         q = w.run()
-        self.assertEqual(len(retakes(w)), 2)                # 最多再录 2 次，不会一直试
+        self.assertEqual(len(retakes(w)), D.Q.MIMO_RETAKES)  # MiMo 开着看时间最多再录 4 次（12-28），不会一直试
         self.assertIn("假的 500", q["各轮"][3]["音高把关"]["重录出错"])
         off = World(8, lambda i, t: 60, hz=lambda i, t: 2.0 if i == 4 else 0.0, fail=lambda i, t: t > 1, switch="off")
         with self.assertRaises(D.SynthFailed):              # 关着照旧：整期报错

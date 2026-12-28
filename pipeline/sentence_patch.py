@@ -36,7 +36,7 @@ MIN_GAP_S = 0.12          # 句界两边的停顿至少这么长才切
 MIN_GROUP_S = 7.0         # 一组至少这么长（不够就带上相邻的一句）
 MAX_GROUP_S = 32.0        # 一组（错句＋切不开的邻句）最长多少秒
 MAX_SHARE = 0.5           # 各组加起来超过这一块的一半，就不如整块重录
-FREE_SHARE, FREE_TRIES = 0.9, 5      # MiMo（12-28 加）：重录不花钱，放宽到九成、多试两次
+FREE_SHARE, FREE_TRIES = 0.9, 8      # MiMo（12-28 加）：重录不花钱，放宽到九成、最多试 8 次
 RARE_TRIES = 2            # 只有生僻英文名听写对不上时（tts_qc.rare_only）
 PACE_MOST = 1.15          # MiMo 补录的句子最多变速多少倍（match_pace）
 FADE_S = 0.008
@@ -222,7 +222,11 @@ def seam(left, right):
             round(abs(Q.semitones(f, g)), 2) if f and g else None)
 
 
-def seams_ok(old, new, before, after):
+FREE_SEAM_DB = 2.5        # MiMo（12-28 加）：接缝响度最多比原来多几分贝。12-24 开场那句原来就差 5.3（句尾弱、句首强），补的 5 条差 6.4–7.9，
+                          # 按多 1 分贝全被退回；后面还有逐句找平，放宽到多 2.5
+
+
+def seams_ok(old, new, before, after, free=False):
     """补上以后每个接缝和底条原来同一处比 → (行不行, 记录)。new 已经补平响度。"""
     good, rows = True, []
     for name, was, now in (("前", before is not None and (before, old), before is not None and (before, new)),
@@ -230,13 +234,14 @@ def seams_ok(old, new, before, after):
         if not was:
             continue
         w, v = seam(*was), seam(*now)
-        bad = [k for k, x, y in zip(SEAM, w, v) if y is not None and y > max(SEAM[k][0], (x or 0) + SEAM[k][1])]
+        more = {k: FREE_SEAM_DB if free and k == "响度dB" else SEAM[k][1] for k in SEAM}
+        bad = [k for k, x, y in zip(SEAM, w, v) if y is not None and y > max(SEAM[k][0], (x or 0) + more[k])]
         good &= not bad
         rows.append({"在": name, "原来": w, "现在": v, **({"变差": bad} if bad else {})})
     return good, rows
 
 
-def fit(old, new, before=None, after=None):
+def fit(old, new, before=None, after=None, free=False):
     """补录的一段（只留说话部分）接不接得上 → (合不合适, 记录)。old：底条里同一段；before、after：底条里前一句、后一句（没有就不比）。"""
     ho, hn = _hz(old, Q.PITCH_MIN_VOICED_S), _hz(new, Q.PITCH_MIN_VOICED_S)
     st = round(Q.semitones(hn, ho), 2) if ho and hn else None
@@ -254,7 +259,7 @@ def fit(old, new, before=None, after=None):
         why.append(f"快慢差太多（时长是原来的 {ratio:.2f} 倍）")
     if gain is None or abs(gain) > FIT["增益dB"]:
         why.append("响度差太多")
-    good, rows = seams_ok(old, new * 10 ** ((gain or 0) / 20), before, after)
+    good, rows = seams_ok(old, new * 10 ** ((gain or 0) / 20), before, after, free)
     if not good:
         why.append("接缝比原来明显：" + "、".join(f"{r['在']}面{'和'.join(r['变差'])}" for r in rows if r.get("变差")))
     return not why, {"音高差半音": st, "和前后句音高差": jump, "时长比": ratio, "增益dB": gain, "接缝": rows, **({"不合适": "、".join(why)} if why else {})}

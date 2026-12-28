@@ -973,14 +973,21 @@ def name_drops(ref_text, hyp_text, lexicon=None, names=None):
 #   两档松紧：LATIN_KNOWN 里的常见名字按 LATIN_STRICT 判——12-14 至 12-25 的十期里，Shirley、Dylan 本人念这些，转写九成以上
 #   一字不差，写偏了就是念偏了；别的名字转写自己也常拼错（Seedance、SocRadar），按 LATIN_NEAR 判。那十期 1177 处英文，只按 0.7 判
 #   误挑 5.5%，全按 0.86 判要误挑 14%。
+#   LATIN_EXACT 里的必须一字不差：12-14 至 12-25 的六期单人稿，Shirley 本人念 Anthropic，31 处里 29 处转写一字不差；MiMo 常带口音
+#   （Antropic、Enthropic，像 0.89 以上，按 LATIN_STRICT 会放过），用户点名说过这个词，稿子里又天天有。MiMo 一遍约有一半一字不差，补得出来。
 #   Gemini 的声音念得准、重录又花钱，所以只在调用方说明是 MiMo（check(…, latin=True)）时才查；MiMo 重录不花钱，误报只费一点时间。
 # 不查的：全大写的缩写（AI、CEO、ASML，本来就逐个字母念）、不到 LATIN_LETTERS 个字母的。
 #   清单里"只提醒"的名字（Claude）连同它的已知误读（cloud）都算念到，和那边的规矩一致；念成 Code、Caught 仍算错。
 LATIN_NEAR, LATIN_STRICT = 0.7, 0.86
 LATIN_KNOWN = frozenset("""openai anthropic meta the verge deepseek adobe information hugging face gemini claude opus code codex
     cursor cloudflare github copilot google chatgpt photoshop kimi flash astra computer use nvidia microsoft""".split())
+LATIN_EXACT = frozenset({"anthropic"})
 LATIN_LETTERS = 4
 _LATIN_REASON = "英文读音："
+
+
+def _latin_reason(lat):
+    return _LATIN_REASON + "、".join(f"{x['原稿']}（听写成 {x['转写'] or '没有'}）" for x in lat)
 
 
 def _latin_runs(ref_text, R):
@@ -1028,7 +1035,9 @@ def latin_misreads(ref_text, hyp_text, near=None, names=None):
                 g = _squash("".join(got))
                 best = max(best, (max(difflib.SequenceMatcher(None, w, g, autojunk=False).ratio() for w in want), " ".join(got)))
         known = all(R[k] in LATIN_KNOWN for k in run)
-        if best[0] < (near or (LATIN_STRICT if known else LATIN_NEAR)):
+        near_by = _squash("".join(H[lo:hi]))
+        off = not near and any(R[k] in LATIN_EXACT and R[k] not in near_by for k in run)
+        if off or best[0] < (near or (LATIN_STRICT if known else LATIN_NEAR)):
             out.append({"原稿": " ".join(R[k] for k in run), "转写": best[1], "像": round(best[0], 2), "常见": known,
                         "起": run[0], "止": run[-1] + 1})
     return out
@@ -1560,7 +1569,7 @@ def check(ref_text, hyp_text, seconds=None, est_seconds=None, latin=False):
         reasons.append(f"英文名漏念：{x['名字']}（原稿 {x['原稿']}，转写 {x['转写'] or '（没有）'}），重录一次；还在就请你耳听")
     lat = latin_misreads(ref_text, hyp_text) if latin else []
     if lat:
-        reasons.append(_LATIN_REASON + "、".join(f"{x['原稿']}（听写成 {x['转写'] or '没有'}）" for x in lat))
+        reasons.append(_latin_reason(lat))
     nums, todo = [], []
     num_on, asr2_on = numbers_switch()[0], asr2_switch()[0]
     if num_on or asr2_on:                      # 11-15 的两项用"减号当负"的记号（qc_tokens），和上面的字错率各算各的
@@ -2008,6 +2017,21 @@ def rare_only(result):
     重录一次、补录两次就算了，把时间留给常见名字。"""
     rs = result.get("原因") or []
     return bool(rs) and all(r.startswith(_LATIN_REASON) for r in rs) and not any(x.get("常见") for x in result.get("英文读音") or [])
+
+
+def heard_alone(result, ok):
+    """补录的句子单独听写时英文名都对，接回整块再听写却又拼错（同一段录音，Whisper 前后文不同就拼得不同）：两次里对了一次，算念准，
+    另记"英文读音_单句听写对"。ok(x)：这一处是不是在单独听写通过的句子里。改 result 本身。"""
+    lat = result.get("英文读音") or []
+    good = [x for x in lat if ok(x)]
+    if not good:
+        return result
+    left = [x for x in lat if not ok(x)]
+    result["英文读音_单句听写对"] = [{k: x[k] for k in ("原稿", "转写")} for x in good]
+    result["英文读音"] = left
+    result["原因"] = [r for r in result["原因"] if not r.startswith(_LATIN_REASON)] + ([_latin_reason(left)] if left else [])
+    result["需重录"] = bool(result["原因"])
+    return result
 
 
 def latin_left(rows):

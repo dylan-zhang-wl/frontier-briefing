@@ -31,8 +31,11 @@ class Rule(unittest.TestCase):
         return [x["原稿"] for x in Q.latin_misreads(ref, hyp)]
 
     def test_right_and_near_spellings_pass(self):
-        for a in ("Anthropic", "Antropic", "Enthropic", "Anthrobic", "anthropic"):
+        for a in ("Anthropic", "anthropic", "Anthropic's"):
             self.assertEqual(self.bad(said(a)), [], a)
+        for o in ("OpenAI", "Open AI"):
+            self.assertEqual(self.bad(o + "发布了新模型。", "OpenAI 发布了新模型。"), [])
+        self.assertEqual(self.bad("Hugging Fase发布了新模型。", "Hugging Face 发布了新模型。"), [])
         self.assertEqual(self.bad("Socradar星期三发布研究。", "SOCRadar 星期三发布研究。"), [])
 
     def test_two_levels(self):
@@ -40,6 +43,11 @@ class Rule(unittest.TestCase):
         self.assertEqual(self.bad(said(m="Mata")), ["meta"])
         self.assertEqual(self.bad("Sockradar星期三发布研究。", "SOCRadar 星期三发布研究。"), [])
         self.assertEqual(self.bad("Higgs Field和Mistro发布了新模型。", "Higgsfield 和 Mistral 发布了新模型。"), [])
+
+    def test_anthropic_must_be_exact(self):
+        """带口音的 Anthropic（听写成 Antropic、Enthropic）也算没念准：Shirley 本人念这个词，转写几乎每次一字不差。"""
+        for a in ("Antropic", "Enthropic", "Anthrobic"):
+            self.assertEqual(self.bad(said(a)), ["anthropic"], a)
 
     def test_real_misreads_are_caught(self):
         """12-28 试配里真出现过的几种。"""
@@ -99,6 +107,14 @@ class Quotes(unittest.TestCase):
         for s in ("CEO 和 GPT-5.5", "“Meta”", "《The Verge》", "用 K2 写", "D-RAM 涨价", "没有英文"):
             self.assertEqual(tts.quote_names(s), s)
 
+    def test_model_numbers_stay_outside(self):
+        """型号里连着数字的那截不进引号，也不能把"K2"从中间拆开。"""
+        for s, want in (("Kimi K2 发布", "“Kimi” K2 发布"), ("DeepSeek V4", "“DeepSeek” V4"), ("Qwen3 模型", "“Qwen”3 模型"),
+                        ("Llama-4", "“Llama”-4"), ("Vidu Q3 Pro 版", "“Vidu” Q3 Pro 版"), ("GPT-5.5-Codex", "GPT-5.5-Codex"),
+                        ("o3-mini", "o3-mini"), ("GR00T N1", "GR00T N1"), ("S&P Global 说", "“S&P Global” 说"), ("Q&A", "Q&A"),
+                        ("iPhone 17", "“iPhone” 17"), ("openai.com 网站", "“openai.com” 网站")):
+            self.assertEqual(tts.quote_names(s), want)
+
     def test_only_mimo(self):
         m, g = tts.VoiceConfig("mimo"), tts.VoiceConfig("gemini", voice="v", style="s")
         self.assertIn("“Anthropic”", tts.sent_text(m, LINE)[0])
@@ -145,6 +161,51 @@ class Retakes(T.Base):
             self.after = two.replace("Hugging Face", "哈根")
             _, best, _ = self.run_series(say, engine="mimo")
         self.assertEqual([x["原稿"] for x in best["qc"]["英文读音"]], ["hugging face"])
+
+    def test_heard_right_alone(self):
+        """补的那句单独听写是对的，接回整块又被拼错：同一段录音，算念准，不再重录；没补过的地方拼错照旧算错。"""
+        self.after = NAMED.replace("Anthropic", "amphropik")
+        _, best, _ = self.go(lambda n, t: {"say": t.replace(*WRONG)} if n == 0 else {})
+        self.assertEqual(len(self.e.texts), 2)
+        self.assertEqual([best["qc"]["需重录"], best["qc"]["英文读音"], best["qc"]["原因"]], [False, [], []])
+        self.assertEqual(best["qc"]["英文读音_单句听写对"], [{"原稿": "anthropic", "转写": "amphropik"}])
+        r = Q.check(NAMED, self.after, latin=True)
+        self.assertTrue(Q.heard_alone(r, lambda x: False)["需重录"])
+
+    def test_pitch_before_names(self):
+        """挑条：音高超线、字全对的，排在音高合适、只差一个英文名的后面；真漏了数字的仍排最后。"""
+        ok, name = Q.check(NAMED, NAMED, latin=True), Q.check(NAMED, NAMED.replace("Anthropic", "Enterapixel"), latin=True)
+        bad = Q.check("一共花了 30 亿美元。" + NAMED, "一共花了 30 美元。" + NAMED, latin=True)
+        hi, lo = {"超出": True, "偏差半音": 2.5}, {"超出": False, "偏差半音": 0.6}
+        a, b, c = {"take": 1, "qc": ok, "音高": hi}, {"take": 2, "qc": name, "音高": lo}, {"take": 3, "qc": bad, "音高": lo}
+        self.assertTrue(name["需重录"] and bad["需重录"])
+        self.assertEqual(tts.pick_take([a, b, c])["take"], 2)
+        self.assertEqual(tts.pick_take([a, c])["take"], 1)
+        self.assertEqual(tts.pick_take([b, dict(a, 音高=lo)])["take"], 1)
+
+    def test_keep_going_for_names(self):
+        """第 1 条音高偏，后面的音高合适却都念错名字、又补不成：接着录，直到念准的那条；总共不超过 1＋MIMO_RETAKES 条。"""
+        _, best, _ = self.go(lambda n, t: {"hz": 200.0} if n == 0 else {"say": t.replace(*WRONG)} if n < 3 else {}, patching=False)
+        self.assertEqual((len(self.e.texts), best["take"]), (4, 4))
+
+    def test_names_have_a_limit(self):
+        _, best, _ = self.go(lambda n, t: {"hz": 200.0} if n == 0 else {"say": t.replace(*WRONG)}, patching=False)
+        self.assertEqual(len(self.e.texts), 1 + Q.MIMO_RETAKES)
+        self.assertFalse(best["音高"]["超出"])
+
+    def test_second_round_uses_new_clips(self):
+        """同一句换了底条再补：上一轮念错的那几条不重试，接着往后录。"""
+        n0 = 1 + SP.FREE_TRIES + 1                    # 第 1 条整块＋补 8 次都错＋第 2 条整块
+        _, best, _ = self.go(lambda n, t: {"say": t.replace(*WRONG)} if n < n0 else {})
+        self.assertEqual([len(t) > 30 for t in self.e.texts], [True] + [False] * SP.FREE_TRIES + [True, False])
+        self.assertEqual(best["句子补录"]["底条"], 2)
+        self.assertFalse(best["qc"]["需重录"])
+
+    def test_free_seam(self):
+        """句尾弱、句首强本来就差几分贝：MiMo 补的多差 2 分贝也行，Gemini 照旧不行。"""
+        with mock.patch.object(SP, "seam", side_effect=[(5.3, None), (7.3, None)] * 2):
+            self.assertTrue(SP.seams_ok(1, 2, 3, None, free=True)[0])
+            self.assertFalse(SP.seams_ok(1, 2, 3, None)[0])
 
     def test_prefetch(self):
         """几条一起先录好，轮到时直接拿、仍算新录的；有一条出错不连累别的，轮到它再单独录。"""

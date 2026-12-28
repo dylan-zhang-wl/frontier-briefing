@@ -411,16 +411,17 @@ def voice_text(text, forms=None):
     return text, [{"写法": f, "配音写法": to, "处数": n} for (f, to, _), n in zip(forms, counts) if n]
 
 
-_EN_RUN = re.compile(r"[A-Za-z][A-Za-z'’.\-]*(?: [A-Za-z][A-Za-z'’.\-]*)*")
+_EN_WORD = r"[A-Za-z](?:[A-Za-z'’.&\-]*[A-Za-z])?"
+_EN_RUN = re.compile(_EN_WORD + r"(?: " + _EN_WORD + r"(?![A-Za-z\d'’.&\-]*\d))*")      # Kimi K2：只取 Kimi，型号连着数字的留在外面
 
 
 def quote_names(text):
     """给英文名加上中文引号（12-28 加，只用在送给 MiMo 的那份文字）：夹在中文里的英文名，MiMo 复刻常按中文的腔调带过去
     （Meta 念成 Nata、Anthropic 念成 Enterapixel），加了引号会当成一个整词单独念清楚。同一批稿子各录三遍，英文名没念准的
-    从 24% 降到 16%。不到四个字母的、全大写的缩写（AI、CEO、GPT）、本来就在引号或书名号里的不加。"""
+    从 26% 降到 20%（Anthropic 按一字不差算）。型号里连着数字的那截（K2、V4）不进引号。不到四个字母的、全大写的缩写（AI、CEO、GPT）、本来就在引号或书名号里的不加。"""
     def one(m):
         s, a, b = m[0], text[max(0, m.start() - 1):m.start()], text[m.end():m.end() + 1]
-        if len(s) < 4 or s.isupper() or (a and a in "“\"《「『‘") or (b and b in "”\"》」』’"):
+        if len(s) < 4 or s.isupper() or re.match(r"[\w&\-]", a, re.A) or (a and a in "“\"《「『‘") or (b and b in "”\"》」』’"):
             return s
         return f"“{s}”"
     return _EN_RUN.sub(one, text)
@@ -1028,6 +1029,7 @@ class _Taker:
         self.calls = []
         self.patching = patching          # 只重录念错的句子（12-20）：只有单人播客（tts.py 命令行）开
         self.patched = set()              # 花钱补过句子的块，每块最多补一轮：补不成就照旧整块重录，不来回花钱
+        self.tried, self.said_ok = {}, {}  # MiMo 补句子：{这句: 录到第几条了}、{这句: [对稿通过的第几条]}
         self.ahead = {}                   # 先一起录好的（_prefetch）：{内容指纹: 平均一条用了几秒}
         self.mimo, self.walls = False, []      # 12-28：MiMo 查英文读音、多重录几次（看时间）；walls：每条新录的连对稿用了几秒
 
@@ -1199,7 +1201,7 @@ class _Taker:
             self.patched.add((block, base["take"]) if self.mimo else block)      # MiMo 不花钱：每条底条各补一轮
         except (SP.CannotPatch, AssertionError) as e:
             return None, str(e) or "切句对不上"
-        rows, clips, done, fails = [], [], [], []
+        rows, clips, done, fails, heard = [], [], [], [], []
         for (a, z), span in zip(groups, spans):
             piece = "".join(units[a:z + 1]).strip()
             pest, best, n, why = est_seconds(piece), None, 0, ""
@@ -1207,21 +1209,25 @@ class _Taker:
             near = [SP.region(x, (ends[k], ends[k + 1])) if 0 <= k < len(units) else None for k in (a - 1, z + 1)]
             had, near_miss = SP.latin_in(units, base["qc"], spoken, a, z), None
             tries = SP.RARE_TRIES if Q.rare_only(base["qc"]) else SP.FREE_TRIES if self.mimo else SP.TRIES
-            for k in range(tries):
+            ks = list(range(tries))
+            if self.mimo:                      # 换了底条再补同一句：先用上次念对的，再录新的，念错的那几条不重试
+                ks = self.said_ok.get(piece, []) + [self.tried.get(piece, 0) + i for i in ks]
+            for m, k in enumerate(ks):
                 if self.mimo and not self._early():
                     why = "时间紧，不补了"
                     break
-                if self.mimo and k % 3 == 0:
-                    self.prefetch([(cfg, piece, i) for i in range(k, min(tries, k + 3))])
+                if self.mimo and m % MIMO_WORKERS == 0:
+                    self.prefetch([(cfg, piece, i) for i in ks[m:m + MIMO_WORKERS]])
                 got = self._clip(cfg, piece, pest, k, tag, block, soft=True, mark={"句子补录": f"{a + 1}–{z + 1} 句"})
                 if got is None:
                     why = "预算不够"
                     break
                 n += 1
+                self.tried[piece] = max(self.tried.get(piece, 0), k + 1)
                 y = SP.read_wav(got[1])
                 i, j = SP.speech_edges(y)
                 y, pace = SP.match_pace(y[i:j], len(old)) if self.mimo else (y[i:j], None)
-                good, rec = SP.fit(old, y, *near)
+                good, rec = SP.fit(old, y, *near, free=self.mimo)
                 if pace:
                     rec["变速倍数"] = pace
                 if good:                       # 接得上的才花时间对稿、量音色
@@ -1233,8 +1239,11 @@ class _Taker:
                             near_miss = (left, rec, y)      # 一句里两个名字，念准了一个：没有全对的就用它
                     elif timbre_failed(j):
                         good, rec["不合适"] = False, "音色不像"
+                    elif self.mimo and k not in self.said_ok.setdefault(piece, []):
+                        self.said_ok[piece].append(k)
                 if good and (best is None or SP.misfit(rec) < SP.misfit(best[0])):
                     best = (rec, y)
+                    heard.append((a, z))
                     break
                 why = rec.get("不合适", why)
                 self.log(f"    补第 {a + 1}–{z + 1} 句，第{k + 1}次：{why}")
@@ -1261,6 +1270,8 @@ class _Taker:
         secs = round(len(y) / SP.SR, 2)
         tk = self._judge(key, raw, {"seconds_audio": secs, "finish_reason": "句子补录", "本次新调用": True}, text, est, t, measure)
         tk["句子补录"] = {"底条": base["take"], "换了": rows}
+        if self.mimo:
+            Q.heard_alone(tk["qc"], lambda e: any(SP.latin_in(units, {"英文读音": [e]}, spoken, a, z) for a, z in heard))
         better = self.mimo and not Q.needs_listen(tk["qc"]) and fact_issues(tk["qc"]) < fact_issues(base["qc"])      # 只剩个别英文名，也比原来好
         why = ("整块复核还有错：" + "；".join(tk["qc"]["原因"])[:120] if tk["qc"].get("需重录") and not better else
                "接完音高超出" if (tk.get("音高") or {}).get("超出") else "接完音色不像" if timbre_failed(tk) else
@@ -1310,6 +1321,7 @@ class _Taker:
             if any(x.get("语速判") for x in takes):
                 info["为语速再录"] = 0
             while (info["为音高再录"] + info.get("为音色再录", 0) + info.get("为语速再录", 0) + info.get("为废条再录", 0)
+                   + info.get("为英文读音再录", 0)
                    < self._more(self.gate["最多再录"])):
                 b = self.pick(takes)
                 if b.get("废条"):
@@ -1324,6 +1336,10 @@ class _Taker:
                 elif rate_failed(b):
                     why = "为语速再录"
                     self.log(f"    语速和目标差 {b['语速判']['相差']:+.1%}（超过 12%）：为语速重录")
+                elif (self._early() and b["qc"].get("需重录") and not Q.needs_listen(b["qc"]) and not Q.rare_only(b["qc"])
+                      and sum(1 for x in takes if not x.get("句子补录")) < 1 + Q.MIMO_RETAKES):
+                    why = "为英文读音再录"           # 12-28：音高合适的那条还有常见英文名没念准，时间够就接着录
+                    self.log("    " + "；".join(b["qc"]["原因"])[:120] + "：为英文读音重录")
                 else:
                     break
                 tk = self.one(cfg, text, est, len(takes), tag, block, measure, soft=True)
@@ -1405,7 +1421,9 @@ def pick_take(takes, qc=True, extra=None):
     一条音色都没过线，就取音色相似度最高的（调用方标"音色需人工听"）。没有音高、音色把关时和原来的挑法完全一样。
     12-12 加（挑条先比事实错，FD_QC_PICK_FACTS，没写按开）：比音高离参考多远之前，先比音高有没有超线（量了语速时本来就比），
     再比事实错几处（fact_issues），少的赢。只排在音色、音高超线、语速这几道线后面，所以"要不要再录"的判断和以前一样，
-    只在都过了线的几条里换挑法；关掉时和以前逐字一样。"""
+    只在都过了线的几条里换挑法；关掉时和以前逐字一样。
+    12-28 加（只有 MiMo 会有）：只差英文名没念准的，"需不需要重录"这一位算不需要，在 fact_issues 里算事实错——音高超线会拦住出刊、
+    整期听着像换了人，个别英文名不会，所以先保音高、再比英文名。"""
     any_ok = any(not timbre_failed(x) for x in takes if not x.get("废条"))
     has_rate = any(x.get("语速判") for x in takes)      # 第十轮：量了语速才多看两样——音高有没有超出、语速要不要重录（没量时和原来一样）
     facts = bool(qc) and pick_facts_switch()[0]
@@ -1413,6 +1431,7 @@ def pick_take(takes, qc=True, extra=None):
 
     def k(x):
         b = Q.badness(x["qc"]) if qc else (False, 0, 0)
+        b = (Q.needs_listen(x["qc"]) if qc else False,) + b[1:]
         dev = (x.get("音高") or {}).get("偏差半音")
         dev = abs(dev) if dev is not None else 0.0
         e = (extra(x),) if extra else ()
