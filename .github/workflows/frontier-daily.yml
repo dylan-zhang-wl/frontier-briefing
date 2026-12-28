@@ -875,7 +875,7 @@ jobs:
         timeout-minutes: 200
         continue-on-error: true         # 12-28 加：没成时下面"再来一次"；两次都没成，最后一步把这次运行标红
         env:
-          MIMO_API_KEY: ${{ secrets.MIMO_API_KEY }}
+          MIMO_API_KEY: drill-deliberately-invalid
           MIMO_BASE_URL: ${{ secrets.MIMO_BASE_URL }}
           # 第 14 步的视频导演（site/tools/video3_director.py）要调 claude -p；它只给导演 Read、Write、Edit、Glob、Grep，没有命令行
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
