@@ -37,6 +37,14 @@ class SameSound(unittest.TestCase):
         self.assertEqual(sus("平头哥真武等芯片", "平头哥真6等芯片"), [("武", "6")])     # 不同音照挑
         self.assertEqual(sus("这是新芯片", "这4新芯片"), [("是", "4")])                 # 是、四不同音
 
+    def test_five_shi_is_fifty(self):
+        ref = "今年 6 月推出 Claude Fable 5 时，用户问前沿研究的问题。"
+        bad = lambda r, h: [x["原稿"] for x in Q.number_mismatches(r, h)]      # noqa: E731
+        self.assertEqual(bad(ref, "今年6月推出Cloud Fable 50,用户问前沿研究的问题。"), [])
+        self.assertEqual(bad(ref, "今年6月推出Cloud Fable 50时,用户问前沿研究的问题。"), ["5"])
+        self.assertEqual(bad(ref, "今年6月推出Cloud Fable 60,用户问前沿研究的问题。"), ["5"])
+        self.assertEqual(bad("融资 5 亿美元。", "融资50亿美元。"), ["5亿美元"])
+
     def test_off_is_old(self):
         with Env(FD_QC_SAMESOUND="off"):
             self.assertEqual(sus(*WU), [("武", "5")])

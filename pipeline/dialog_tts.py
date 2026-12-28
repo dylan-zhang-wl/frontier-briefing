@@ -850,7 +850,7 @@ def off_by(rec, gate, tst):
 def judge(unit, hyp, seconds):
     """对稿：tts_qc.check 的结果，外加两处对谈稿的调整——短句按拼音判断；时长差不到 1.5 秒不算异常
     （音频首尾自带零点几秒静音，短句的时长比很容易超出范围）。"""
-    res = Q.check(tts.spoken(unit["text"]), hyp)
+    res = Q.check(tts.spoken(unit["text"]), hyp, latin=unit["cfg"].engine == "mimo")
     reasons = list(res["原因"])
     per = res.get("拼音错误率")
     if res["原稿字数"] <= SHORT_TOKENS and per is not None and per < Q.CER_LIMIT:
@@ -1389,11 +1389,15 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                 if qc and rec["qc"]["需重录"]:
                     u = by_index[ui]
                     q = rec["qc"]
-                    if t < retakes and not Q.misread_only(q):
+                    if t >= 1 and Q.rare_only(q):      # 生僻英文名听写自己也常拼不出来：重录过一次就算了
+                        log(f"    ✗ {u['speaker']} 第{ui + 1}轮第{t + 1}条：{'；'.join(q['原因'])}")
+                        continue
+                    most = Q.MIMO_RETAKES if tg and u["cfg"].engine == "mimo" else retakes      # 12-28：MiMo 不花钱，开着"看时间"才多录
+                    if t < max(most, retakes) and not Q.misread_only(q):
                         hard_est += _retake_cost(run, u, t + 1)
                         log(f"    ✗ {u['speaker']} 第{ui + 1}轮第{t + 1}条：{'；'.join(q['原因'])}，重录")
                         jobs.append((u, t + 1))
-                    elif Q.misread(q) and t < max(retakes, Q.MISREAD_RETAKES):
+                    elif Q.misread(q) and t < max(most, retakes, Q.MISREAD_RETAKES):
                         later.append((u, t, q))
                     else:
                         log(f"    ✗ {u['speaker']} 第{ui + 1}轮第{t + 1}条：{'；'.join(q['原因'])}")
@@ -1576,7 +1580,7 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                      "引擎": u["cfg"].engine, "声音": sp.voice_id(),
                      "原稿": u["text"], "估计秒数": u["est"], "语气来自": u["style_from"], "语气": u["cfg"].style,
                      "选用第几条": best["take"] + 1, "共录几条": len(tk),
-                     "需人工复听": bool(qc and best["qc"]["需重录"]),
+                     "需人工复听": bool(qc and Q.needs_listen(best["qc"])),
                      **({"专名读音（请你耳听）": best["qc"]["专名读音"]} if qc and best["qc"].get("专名读音") else {}),
                      **({"数字单位（请你耳听）": best["qc"]["数字单位"]} if qc and best["qc"].get("数字单位") else {}),
                      **({"英文名漏念（请你耳听）": best["qc"]["英文名漏念"]} if qc and best["qc"].get("英文名漏念") else {}),
@@ -1878,6 +1882,7 @@ def make_dialog(script, out_dir, profile=PROFILE, title=None, ledger=None, fresh
                "重录轮数": sum(1 for r in rows if r["共录几条"] > 1),
                "需人工复听轮数": sum(1 for r in rows if r["需人工复听"] or (r.get("跑偏把关") or {}).get("跑偏")
                                    or r.get("音色需人工听")),
+               **Q.latin_left(rows),
                "人声秒数": {s: round(sum(len(v) for v in final[s]) / SR, 1) for s in final},
                "整集秒数（不带音乐，章间 0.8 秒）": round(t, 1),
                "响度": {"处理前各自LUFS": raw_loud, "处理后各自LUFS": final_loud,

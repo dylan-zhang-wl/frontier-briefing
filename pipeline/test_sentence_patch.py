@@ -179,9 +179,11 @@ class Series(Base):
         self.run_series(lambda n, t: {"say": t.replace(*WRONG)})
         self.assertEqual(sum(len(t) < 30 for t in self.e.texts), SP.TRIES)
 
-    def test_mimo_untouched(self):
-        self.run_series(bad_first, engine="mimo")
-        self.assertEqual(self.e.texts, [TEXT, TEXT])
+    def test_mimo_too(self):
+        """12-28 起 MiMo 备用也只补念错的句子（原来整块重录）。"""
+        with mock.patch.object(tts._Taker, "total", 1), mock.patch.object(tts, "MIMO_STEP_S", 1e9):
+            self.run_series(bad_first, engine="mimo")
+        self.assertEqual(self.e.texts, [TEXT, "这家公司花了五千五百元买芯片。"])
 
     def test_gain_follows_base(self):
         _, best, _ = self.run_series(lambda n, t: dict(bad_first(n, t), amp=0.12 if n == 0 else 0.095))

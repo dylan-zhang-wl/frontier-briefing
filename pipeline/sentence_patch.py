@@ -4,7 +4,7 @@
 为什么：一块约一分钟、八九句，错一个字就整块重录。12-14 至 12-17 四期播客，念错类重录占配音花费的 24%；整块重录还常在
 别处念出新错（12-14 块 4 录了 5 条），最后只好挑一条字对、音高却偏的。只换错的那一句，别的句子一个样本都不动。
 
-做法（tts._Taker.series 在整块重录之前先试这里；只用于 Gemini，MiMo 备用不花钱、照旧）：
+做法（tts._Taker.series 在整块重录之前先试这里；原来只用于 Gemini，2026-12-28 起 MiMo 备用也用，念错的多半只是一个英文名）：
   1. 底条：有错、但音高、音色、语速都过线的那一条里，错句最少的。没有这样的底条就不做，照旧整块重录。
   2. 找错句：按对稿结果（念错、数字、单位、漏念、专名）定位到第几句；定不了位就不做。
   3. 切口：只切在句子之间的停顿里（逐词时间定位，再找最长的一段静音）。停顿太短、对不上的句界不切，把相邻那句一起重录；
@@ -22,6 +22,7 @@ qc.json 那一条写"句子补录"：底条第几条、换了哪几句、各录�
 第二轮（花了 $0.03）：指定换 4 句都接上了，7 处接缝里 6 处和原来同一处持平或更好，1 处句尾压低（响度差 4.8 分贝、音高差 10 个半音，
 原来 0.9、1.4），所以加了接缝那道关。原录音自己的 23 处句界：响度差中间值 1.7、四分之三在 4.1 以内；音高差 2.8、4.6 以内。"""
 import re
+import subprocess
 import wave
 
 import numpy as np
@@ -35,6 +36,9 @@ MIN_GAP_S = 0.12          # 句界两边的停顿至少这么长才切
 MIN_GROUP_S = 7.0         # 一组至少这么长（不够就带上相邻的一句）
 MAX_GROUP_S = 32.0        # 一组（错句＋切不开的邻句）最长多少秒
 MAX_SHARE = 0.5           # 各组加起来超过这一块的一半，就不如整块重录
+FREE_SHARE, FREE_TRIES = 0.9, 5      # MiMo（12-28 加）：重录不花钱，放宽到九成、多试两次
+RARE_TRIES = 2            # 只有生僻英文名听写对不上时（tts_qc.rare_only）
+PACE_MOST = 1.15          # MiMo 补录的句子最多变速多少倍（match_pace）
 FADE_S = 0.008
 QUIET_DB = -45.0          # 和 tts_qc.chapter_cuts 同一条静音线（相对满刻度）
 FIT = {"音高半音": 1.5, "和邻句音高半音": 3.0, "时长比": (0.85, 1.18), "增益dB": 3.0}
@@ -98,7 +102,11 @@ def error_units(units, qc, spoken):
         for x in rows:
             if (x["原稿"], x["转写"]) in pairs:
                 bad |= {own2[k] for k in range(x["起"], min(x["止"], len(own2)))}
-    old = [r for r in qc.get("原因") or [] if not r.startswith(Q._NEW_REASONS)]
+    if qc.get("英文读音"):                    # 12-28：MiMo 念错的英文名，对稿时已记下是第几个记号
+        want += 1
+        for x in qc["英文读音"]:
+            bad |= {own[k] for k in range(x["起"], min(x["止"], len(own)))}
+    old = [r for r in qc.get("原因") or [] if not r.startswith(Q._NEW_REASONS + (Q._LATIN_REASON,))]
     if old:                                   # 单位、漏念、专名、多念：把转写按句分开，逐句再对一次
         want += 1
         R, H = Q.tokens(ref_text), Q.tokens(hyp_text)
@@ -115,7 +123,7 @@ def error_units(units, qc, spoken):
             sub = Q.check(spoken(u), "".join(t if not re.match(r"[a-z]", t) else f" {t} " for t in H[starts[i]:nxt]))
             if [r for r in sub["原因"] if r.split("：")[0][:4] in {x.split("：")[0][:4] for x in old}]:
                 bad.add(i)
-    if not bad or (want > 1 and len(bad) > max(3, len(units) // 2)):
+    if not bad or (want > 1 and len(bad) > max(3, len(units) // 2) and not qc.get("英文读音")):
         raise CannotPatch("错在哪一句定不下来" if not bad else f"错句太多（{len(bad)} 句）")
     return bad
 
@@ -160,7 +168,7 @@ def speech_db(x):
     return float(10 * np.log10(e.mean() + 1e-12)) if len(e) else None
 
 
-def plan_groups(units, bad, cuts, n_samples):
+def plan_groups(units, bad, cuts, n_samples, share=MAX_SHARE):
     """错句 → 要重录的几组 [(起句, 止句)]，左右句界都能切。cuts：tts_qc.chapter_cuts 的结果（len(units)-1 个）。"""
     def ok(b):                  # 第 b 句和第 b+1 句之间
         return b < 0 or b >= len(units) - 1 or (cuts[b]["对上"] and cuts[b]["静音秒"] >= MIN_GAP_S)
@@ -189,8 +197,8 @@ def plan_groups(units, bad, cuts, n_samples):
     total = n_samples / SR
     if any(e - s > MAX_GROUP_S for s, e in spans):
         raise CannotPatch("切得开的一组太长")
-    if sum(e - s for s, e in spans) > MAX_SHARE * total:
-        raise CannotPatch("要换的超过这一块的一半")
+    if sum(e - s for s, e in spans) > share * total:
+        raise CannotPatch("要换的超过这一块的一半" if share == MAX_SHARE else "差不多整块都要换")
     return groups, spans
 
 
@@ -271,6 +279,19 @@ def splice(x, spans, clips):
         pos = b
     out.append(x[pos:])
     return np.concatenate(out), at
+
+
+def match_pace(y, n_old, most=PACE_MOST):
+    """补录的一两句单独念，常比夹在整块里念得慢一两成，接回去前后快慢不一（12-28 加，只用于 MiMo）。差 5% 以上就变速（ffmpeg atempo，
+    不改音高）往原来那段的长短靠，最多变 most 倍。返回 (音频, 倍数或 None)；ffmpeg 出错就原样返回。"""
+    r = len(y) / max(1, n_old)
+    f = min(max(r, 1 / most), most)
+    if abs(r - 1) <= 0.05:
+        return y, None
+    p = subprocess.run(["ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-", "-af", f"atempo={f:.4f}",
+                        "-f", "f32le", "-ar", str(SR), "-ac", "1", "-"], input=np.asarray(y, dtype="<f4").tobytes(), capture_output=True)
+    z = np.frombuffer(p.stdout, dtype="<f4").astype(np.asarray(y).dtype) if p.returncode == 0 else y[:0]
+    return (z, round(f, 3)) if len(z) else (y, None)
 
 
 def region(x, span):

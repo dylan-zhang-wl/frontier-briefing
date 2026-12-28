@@ -93,6 +93,7 @@ Slator→Slayter……）；加上第二条以后只命中 11-10 视频 Fable �
     · 原稿的"四分之一"，Whisper 写成"1⁴""1/4""1分4分"（分子在前、两个数都在、没有别的数）：只算"同音写法"，不直接算对——
       两个新模型都听成"4分之1"才不重录，有一个听得不一样照旧重录（12-20 周日深谈第 55 轮、视频旁白第 1 块）。普通的"14"不算
       （真念成"十四"也是这么写）。别的数字不符一条没动："一千零九"写成"109"，新模型听成 1009 也照重录。
+    · "Fable 5 时"写成"50"（12-28 加，_shi_as_ten）："五时""五十"一个音，不算数字不符；后面还写着"时"的照旧算。
 
 11-16 回放补的三处（2026-11-16 加；都在上面两项的开关后面，开关关着时不起作用；用户 11-16 耳听是标准答案，
 新旧对比见经验库第五部分第 87 件）：
@@ -134,6 +135,7 @@ Whisper 设置（用户定）：mlx-community/whisper-large-v3-turbo，language=
 condition_on_previous_text=False（不拿上一句当提示，避免它自己陷入复读、把正常音频误判成多念）。
 用 digital-human 的环境跑命令行，HF_HUB_OFFLINE=1 只用本机已下载的模型。
 """
+import difflib
 import json
 import os
 import re
@@ -964,6 +966,74 @@ def name_drops(ref_text, hyp_text, lexicon=None, names=None):
     return out
 
 
+# ---------------------------------------------------------------- 英文读音（2026-12-28 加，只给 MiMo 备用声音用）
+# 为什么：MiMo 复刻的声音念中文稳，英文名时好时坏（同一句录 8 遍，Anthropic 有一两遍念成 Enterapixel、And Tropical，
+#   12-28 用户耳听也说名字读不对）。专名读音清单只认写死的几种错法，MiMo 每次错得不一样，列不完；字错率又只差一两个字。
+# 怎么判：原稿每一处连着的英文，找对齐位置附近的转写里拼得最像的一段，看相似度（字母逐个比，0–1），太低就算念错。
+#   两档松紧：LATIN_KNOWN 里的常见名字按 LATIN_STRICT 判——12-14 至 12-25 的十期里，Shirley、Dylan 本人念这些，转写九成以上
+#   一字不差，写偏了就是念偏了；别的名字转写自己也常拼错（Seedance、SocRadar），按 LATIN_NEAR 判。那十期 1177 处英文，只按 0.7 判
+#   误挑 5.5%，全按 0.86 判要误挑 14%。
+#   Gemini 的声音念得准、重录又花钱，所以只在调用方说明是 MiMo（check(…, latin=True)）时才查；MiMo 重录不花钱，误报只费一点时间。
+# 不查的：全大写的缩写（AI、CEO、ASML，本来就逐个字母念）、不到 LATIN_LETTERS 个字母的。
+#   清单里"只提醒"的名字（Claude）连同它的已知误读（cloud）都算念到，和那边的规矩一致；念成 Code、Caught 仍算错。
+LATIN_NEAR, LATIN_STRICT = 0.7, 0.86
+LATIN_KNOWN = frozenset("""openai anthropic meta the verge deepseek adobe information hugging face gemini claude opus code codex
+    cursor cloudflare github copilot google chatgpt photoshop kimi flash astra computer use nvidia microsoft""".split())
+LATIN_LETTERS = 4
+_LATIN_REASON = "英文读音："
+
+
+def _latin_runs(ref_text, R):
+    """原稿记号里连着的英文 → [[下标…]…]；全大写缩写断开、不查。"""
+    caps = {w.lower() for w in re.findall(r"(?<![A-Za-z])[A-Z]{2,5}(?![A-Za-z])", ref_text)}
+    runs, cur = [], []
+    for k, t in enumerate(R + [""]):
+        if re.match(r"[a-z]", t) and t not in caps:
+            cur.append(k)
+        elif cur:
+            runs.append(cur)
+            cur = []
+    return [r for r in runs if sum(len(R[k]) for k in r) >= LATIN_LETTERS]
+
+
+def latin_misreads(ref_text, hyp_text, near=None, names=None):
+    """→ [{"原稿", "转写", "像", "常见", "起", "止"}]：起、止是原稿记号（tokens）里的下标，补句子时用来找是哪一句。"""
+    R, H = tokens(ref_text), tokens(hyp_text)
+    runs = _latin_runs(ref_text, R)
+    if not runs:
+        return []
+    names = load_names() if names is None else names
+    also = {}
+    for e in names:
+        if e.get("只提醒"):
+            for w in tokens(str(e["名字"])):
+                also[w] = [_squash(f) for f, _ in e["误读"]]
+    at, last = {}, 0
+    for _, i, j in _ref_positions(align(R, H)):
+        last = j if j is not None else last
+        if i is not None:
+            at[i] = last
+    out = []
+    for run in runs:
+        want = [""]
+        for k in run:
+            want = [w + f for w in want for f in [_squash(R[k])] + also.get(R[k], [])][:8]
+        lo, hi = max(0, at[run[0]] - 2), min(len(H), at[run[-1]] + 3)
+        best = (0.0, "")
+        for a in range(lo, hi):
+            for b in range(a + 1, min(hi, a + len(run) + 3) + 1):
+                got = H[a:b]
+                if any(re.match(r"[\u3400-\u9fff]", t) for t in got):
+                    break
+                g = _squash("".join(got))
+                best = max(best, (max(difflib.SequenceMatcher(None, w, g, autojunk=False).ratio() for w in want), " ".join(got)))
+        known = all(R[k] in LATIN_KNOWN for k in run)
+        if best[0] < (near or (LATIN_STRICT if known else LATIN_NEAR)):
+            out.append({"原稿": " ".join(R[k] for k in run), "转写": best[1], "像": round(best[0], 2), "常见": known,
+                        "起": run[0], "止": run[-1] + 1})
+    return out
+
+
 # ---------------------------------------------------------------- 两个新开关（2026-11-15 加）
 SWITCH_FILE = Path(__file__).resolve().parent.parent / "fd_开关.json"
 NUMBERS_KEY, NUMBERS_ENV = "对稿数字整数比对", "FD_QC_NUMBERS"
@@ -1165,6 +1235,14 @@ def _same_number(m, ref_toks, hyp_toks):
     return False
 
 
+def _shi_as_ten(ref, a, end, hyp, h0, h1):
+    """原稿"推出 Fable 5 时"和"五十"一个音，转写写成"50"：不算数字不符（12-28 加，周日稿试录时撞上，录五遍都这样写）。
+    只认一位数后面紧跟"时"字、转写正好是它的十倍、后面没再写"时"。和同音数字同一个开关。"""
+    n, h = "".join(ref[a:end]), "".join(hyp[h0:h1])
+    return (same_switch() and re.fullmatch(r"[1-9]", n) is not None and end < len(ref) and ref[end] == "时" and h == n + "0"
+            and not (h1 < len(hyp) and hyp[h1] == "时"))
+
+
 def number_mismatches(ref_text, hyp_text, ref=None, hyp=None, ops=None):
     """原稿里的数，转写里对不上同一个值 → [{"原稿", "转写", "起", "止"}]（起止是原稿记号下标）。规则见文件头"数字整数比对"。"""
     ref = qc_tokens(ref_text) if ref is None else ref
@@ -1178,6 +1256,8 @@ def number_mismatches(ref_text, hyp_text, ref=None, hyp=None, ops=None):
     for a, end, m in nums:
         h0, h1 = _span(pos, hyp, a, end)
         if _same_number(m, ref[a:end], hyp[h0:h1]):
+            continue
+        if _shi_as_ten(ref, a, end, hyp, h0, h1):
             continue
         near_latin = (a and re.match(r"[a-z]", ref[a - 1])) or (end < len(ref) and re.match(r"[a-z]", ref[end]))
         if near_latin and _en_in_latin(_sig(ref[a:end]), hyp[max(0, h0 - 1):h1 + 1]):
@@ -1439,11 +1519,12 @@ def suspects(ref, hyp, numbers=True, gap=1, names=None):
     return out
 
 
-def check(ref_text, hyp_text, seconds=None, est_seconds=None):
+def check(ref_text, hyp_text, seconds=None, est_seconds=None, latin=False):
     """返回对稿结果字典；"需重录" 为 True 表示有多念、漏念、整体对不上，或专名转写成了已知误读（11-09 加；
     清单标了"只提醒"的名字不算，只记进"专名读音"），或数字后面的单位字少了、换了（11-09 晚加，记进"数字单位"），
     或读音表里的英文名整个没念出来（11-10 加，记进"英文名漏念"）。
-    12-12 加：对稿前先去掉转写幻觉句（strip_noise，FD_QC_NOISE），去掉了就记"去掉幻觉句"，"转写"存去掉以后的。"""
+    12-12 加：对稿前先去掉转写幻觉句（strip_noise，FD_QC_NOISE），去掉了就记"去掉幻觉句"，"转写"存去掉以后的。
+    12-28 加：latin=True（调用方配的是 MiMo 时）再逐个查英文名念得像不像（latin_misreads），念错也算要重录，记进"英文读音"。"""
     noise = []
     if noise_switch()[0]:
         hyp_text, noise = strip_noise(hyp_text, ref_text)
@@ -1477,6 +1558,9 @@ def check(ref_text, hyp_text, seconds=None, est_seconds=None):
     drops = name_drops(ref_text, hyp_text)
     for x in drops:
         reasons.append(f"英文名漏念：{x['名字']}（原稿 {x['原稿']}，转写 {x['转写'] or '（没有）'}），重录一次；还在就请你耳听")
+    lat = latin_misreads(ref_text, hyp_text) if latin else []
+    if lat:
+        reasons.append(_LATIN_REASON + "、".join(f"{x['原稿']}（听写成 {x['转写'] or '没有'}）" for x in lat))
     nums, todo = [], []
     num_on, asr2_on = numbers_switch()[0], asr2_switch()[0]
     if num_on or asr2_on:                      # 11-15 的两项用"减号当负"的记号（qc_tokens），和上面的字错率各算各的
@@ -1503,6 +1587,7 @@ def check(ref_text, hyp_text, seconds=None, est_seconds=None):
             **({"专名读音": names} if names else {}),
             **({"数字单位": units} if units else {}),
             **({"英文名漏念": drops} if drops else {}),
+            **({"英文读音": lat} if lat else {}),
             **({"数字不符": [_public(x) for x in nums]} if nums else {}),
             **({"量级存疑": mags} if mags else {}),
             **({"待复核": todo} if todo else {}),
@@ -1897,6 +1982,7 @@ def confirm(items, log=print):
 
 
 _NEW_REASONS = ("数字不符：", "复核念错：")
+MIMO_RETAKES = 4              # MiMo 重录不花钱：念错、漏念类最多再录几次（12-28 加；Gemini 仍按调用方的 retakes）
 
 
 def misread(result):
@@ -1910,6 +1996,26 @@ def misread_only(result):
     return bool(rs) and all(r.startswith(_NEW_REASONS) for r in rs)
 
 
+def needs_listen(result):
+    """录完、补完挑出来的这一条，要不要标"需人工复听"（标了就不自动放行）。只剩英文名没念准的不标（12-28 加）：以前根本查不出来、
+    照样出刊；生僻名字听写自己也常拼错，为它拦下整期不值得。仍写进"英文读音（请你耳听）"和"整集"的"英文读音没念准处数"。"""
+    rs = result.get("原因") or []
+    return bool(result.get("需重录")) and not (rs and all(r.startswith(_LATIN_REASON) for r in rs))
+
+
+def rare_only(result):
+    """要重录只因为生僻英文名（不在 LATIN_KNOWN）听写对不上：Shirley 本人念 SOCRadar，听写也有一半拼不出来，多录没用，
+    重录一次、补录两次就算了，把时间留给常见名字。"""
+    rs = result.get("原因") or []
+    return bool(rs) and all(r.startswith(_LATIN_REASON) for r in rs) and not any(x.get("常见") for x in result.get("英文读音") or [])
+
+
+def latin_left(rows):
+    """"整集"里的一项：选用的各条合起来还有几处英文名没念准（一处都没有、或没查，就没有这一项）。"""
+    n = sum(len(r.get("英文读音（请你耳听）") or []) for r in rows)
+    return {"英文读音没念准处数": n} if n else {}
+
+
 def listen_fields(result):
     """qc.json 那一块要人耳听的两栏（11-15 加）：重录完挑出来的那条还有数字不符、复核念错，就写"数字不符（请你耳听）"
     "复核念错（请你耳听）"；第二个听写模型听过的每一处另记"复核"（只是记录，审片分拣时用）。都没有就是空的。"""
@@ -1918,6 +2024,8 @@ def listen_fields(result):
         out["数字不符（请你耳听）"] = result["数字不符"]
     if result.get("复核念错"):
         out["复核念错（请你耳听）"] = [{k: v for k, v in x.items() if k != "各模型"} for x in result["复核念错"]]
+    if result.get("英文读音"):                 # 12-28：只有 MiMo 才查
+        out["英文读音（请你耳听）"] = [{k: v for k, v in x.items() if k not in ("起", "止", "常见")} for x in result["英文读音"]]
     mags = [{k: v for k, v in x.items() if k not in ("起", "止", "转写起", "转写止")}
             for x in result.get("量级存疑") or [] if x.get("判") != "转写听错"]
     if mags:                                   # 12-12：量级存疑只标记，两个新模型都听成原稿的不写
