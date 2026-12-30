@@ -1194,8 +1194,8 @@
     var en = lang === 'en', H = 92, top = 24, gap = 24, narrow = el.offsetWidth < 420;
     var grid = [], xAxis = [], yAxis = [], series = [];
     c.rows.forEach(function (r, i) {
-      var unit = en ? r.unit_en : r.unit_zh, k = r.points[0].v ? r.points[0].v_en / r.points[0].v : 1;
-      var cat = pick(r, 'label'), V = function (p) { return en ? p.v_en : p.v; };
+      var unit = en ? r.unit_en : r.unit_zh, p0 = r.points[0], k = p0.v && p0.v_en != null ? p0.v_en / p0.v : 1;
+      var cat = pick(r, 'label'), V = function (p) { return en && p.v_en != null ? p.v_en : p.v; };
       var from = r.points.filter(function (p) { return p.role === 'from'; })[0], to = r.points.filter(function (p) { return p.role === 'to'; })[0];
       grid.push({ left: narrow ? 58 : 72, right: 26, top: top + i * (H + gap), height: H });
       var mx = +(r.max * (en ? k : 1)).toFixed(4), raw = mx / 3.2, mag = Math.pow(10, Math.floor(Math.log10(raw))), nr = raw / mag;
@@ -1203,7 +1203,8 @@
         axisLabel: { color: P.ink3, fontSize: 11, showMaxLabel: false, formatter: function (v) { return unitFmt(v, unit, en, false); } },
         splitLine: { lineStyle: { color: P.grid } }, axisLine: { show: false }, axisTick: { show: false } });
       yAxis.push({ gridIndex: i, type: 'category', data: [cat], axisLabel: { color: P.ink, fontSize: 13, fontWeight: 600 }, axisLine: { lineStyle: { color: P.line } }, axisTick: { show: false } });
-      series.push({ type: 'line', xAxisIndex: i, yAxisIndex: i, silent: true, symbol: 'none', z: 1, data: [[V(from), cat], [V(to), cat]],
+      // 有前有后才画连线；只有一个数（比如"两次预测不变"）就只画点（2026-12-30：少了一头整张图空白，当天没出刊）
+      if (from && to) series.push({ type: 'line', xAxisIndex: i, yAxisIndex: i, silent: true, symbol: 'none', z: 1, data: [[V(from), cat], [V(to), cat]],
         lineStyle: { width: 6, cap: 'round', color: P.accLine },   // 纯色：SVG 里水平线配渐变会整条消失
         animationDuration: 1100, animationEasing: 'cubicOut' });
       series.push({ type: 'scatter', xAxisIndex: i, yAxisIndex: i, z: 3, animationDelay: function (idx) { return 450 + idx * 220; },

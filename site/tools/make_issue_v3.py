@@ -252,6 +252,52 @@ def make_numbers(page, ck, stories, lenient, cap=5):
     return out
 
 
+def is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def tidy_chart(c, tag, probs=None):
+    """图表数据缺一头、缺数时先补正（2026-12-30 加）：页面上的画图程序遇到会整张图空白、报错，验收就把整期拦下。
+    直接改 c；返回 None（能画）或者为什么画不了（去掉整张图）。要写稿改的（英文口径的数没写）记进 probs。数值真假不在这里查。"""
+    probs = [] if probs is None else probs
+    if c["type"] in ("bars", "steps"):
+        items = [it for it in c.get("items") or [] if isinstance(it, dict) and is_num(it.get("v"))]
+        if len(items) < len(c.get("items") or []):
+            warn(tag + "：有 %d 格没有数值，去掉这几格" % (len(c["items"]) - len(items)))
+            c["items"] = items
+        return None if items else "一个数值都没有"
+    if c["type"] != "dumbbell":
+        return None
+    rows = []
+    for row in c.get("rows") or []:
+        name = pick_label(row)
+        pts = [p for p in row.get("points") or [] if isinstance(p, dict) and is_num(p.get("v"))]
+        if not pts:
+            warn(tag + "：“%s”那一行没有数值，去掉这一行" % name)
+            continue
+        seen = set()
+        for p in pts:
+            if p.get("role") not in ("from", "to", "mark") or p["role"] in seen - {"mark"}:
+                p["role"] = "mark"
+            seen.add(p["role"])
+        if len(seen & {"from", "to"}) == 1:                      # 只有前、没有后（或反过来）：当成单独一个点
+            warn(tag + "：“%s”那一行只有前后里的一头，当成单独一个点画" % name)
+            for p in pts:
+                p["role"] = "mark"
+        for p in pts:
+            if not is_num(p.get("v_en")):
+                if row.get("unit_en", row.get("unit_zh")) != row.get("unit_zh"):
+                    probs.append("“%s·%s”没写英文口径的数值（v_en）" % (name, pick_label(p)))
+                p["v_en"] = p["v"]
+        top = max(abs(p["v"]) for p in pts)
+        if not is_num(row.get("max")) or row["max"] < top or row["max"] <= 0:
+            row["max"] = round(top * 1.15, 4) or 1
+        row["points"] = pts
+        rows.append(row)
+    c["rows"] = rows
+    return None if rows else "一行能画的都没有"
+
+
 def make_charts(page, ck, lenient):
     out = {}
     for cid, c in (page.get("charts") or {}).items():
@@ -261,6 +307,10 @@ def make_charts(page, ck, lenient):
             continue
         c = json.loads(json.dumps(c))
         probs, evs = [], set()
+        why = tidy_chart(c, tag, probs)
+        if why:
+            warn(tag + "：" + why + "，去掉整张图")
+            continue
 
         def val(o, where, need_value=True):
             text, why = ck.entry(o.get("ref"))
