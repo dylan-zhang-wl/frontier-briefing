@@ -78,7 +78,9 @@ MiMo 的行内标记（如"（轻笑）""（温柔 活泼）"，括号里只有�
       档案里没有的声音（试音用的新声音）不把关。为音高重录受 --budget-usd 约束：预算不够就不再录，不报错。
 MiMo 备用声音念英文名（12-28 加，只管 engine=mimo，没有开关）：送去的英文名加中文引号（quote_names）；对稿多一道"英文读音"
       （tts_qc.latin_misreads）；念错的先只补录那一句（sentence_patch，和 Gemini 同一个开关），补不成再整块重录。MiMo 不花钱但慢：同时录 MIMO_WORKERS（4）条（prefetch）；
-      时间装得下（MIMO_STEP_S）才补句子、每块最多重录 tts_qc.MIMO_RETAKES（4）次，装不下就照旧。都试过还没念准的写进
+      时间装得下（MIMO_STEP_S）才补句子、每块最多重录 tts_qc.MIMO_RETAKES（4）次，装不下就照旧。
+      2027-01-02 加（环境变量 FD_MIMO_SHARE，没写按开，off 照旧；只管一段一段配的单人声音）：这些时间按段分（_Taker._begin），每段最多
+      用自己那份，用不完的归后面；同一句的同一个英文名连着 SAME_NAME_TRIES（4）次没念准就不再补这句。都试过还没念准的写进
       "英文读音（请你耳听）"，不标"需人工复听"。
 音色把关（11-01 加，默认开，--no-timbre-gate 关）：每块的每一条量"音色指纹"，和这个声音的档案比（pipeline/voice_print.py，
       档案在 pipeline/assets/voices/音色指纹/）。低于段重录线（0.60）就重录，和音高把关共用"最多再录"和预算；挑哪一条：
@@ -165,6 +167,8 @@ HAN = r"[\u3400-\u9fff]"
 MIMO_STEP_S = 4500           # 用 MiMo 时（12-28 加）：总调度给配音这条命令 7200 秒（12-28 从 5400 放宽，这里没跟着加，多出来的当余量）。已用的时间＋后面各块按每块两条算
                              # 还装得进 4500 秒，才补录句子、每块多重录几次（tts_qc.MIMO_RETAKES）；装不进就回到老规矩
 MIMO_CLIP_S = 150            # 还没量到时，一条 MiMo 连对稿按多少秒算（云端 11-29 合成平均 120 秒）
+SHARE_ENV = "FD_MIMO_SHARE"  # 补录时间按段分、同一个名字连着补几次就停（2027-01-02 加）：没写按开，写 off 和以前一样
+SAME_NAME_TRIES = 4          # 同一段、同一句的同一个英文名，连着几次没念准就不再补这一句
 MIMO_WORKERS = 4             # MiMo 同时录几条（12-28 加）：慢在排队等，几条一起等
 STARTED = time.monotonic()   # 这个进程什么时候开始的
 GEMINI_ENGINES = ("gemini", "gemini-api")   # gemini：Vertex（现行配音走 frontier-daily 项目）；gemini-api：主账号 AI Studio 密钥
@@ -1030,6 +1034,7 @@ class _Taker:
         self.patching = patching          # 只重录念错的句子（12-20）：只有单人播客（tts.py 命令行）开
         self.patched = set()              # 花钱补过句子的块，每块最多补一轮：补不成就照旧整块重录，不来回花钱
         self.tried, self.said_ok = {}, {}  # MiMo 补句子：{这句: 录到第几条了}、{这句: [对稿通过的第几条]}
+        self.worn = {}                    # {(块, 句子, 英文名): 连着补了几次都没念准}（_count）
         self.ahead = {}                   # 先一起录好的（_prefetch）：{内容指纹: 平均一条用了几秒}
         self.hyps = {}                    # 补句子时几条一起听写好的：{内容指纹: 转写}（_hear）
         self.tries = SP.FREE_TRIES        # MiMo 一句最多补几次
@@ -1038,13 +1043,69 @@ class _Taker:
 
     total = None                          # 一共几块；只有单人播客（make_episode）写，别处不多录
     at = 0                                # 正在录第几块
+    weights = None                        # 各块估计几秒（make_episode 写）；没写就当一样长
+    until = None                          # 这一块的补录最晚补到整步的第几秒（_begin）；None＝不按段分
+    cap = 0                               # 同一句的同一个英文名连着几次没念准就停；0＝不限（周日对谈、整段一次合成）
 
     def _early(self):
-        """用 MiMo、时间还宽裕：后面各块按每块两条留出来，还没到 MIMO_STEP_S。"""
+        """用 MiMo、时间还宽裕：后面各块按每块两条留出来，还没到 MIMO_STEP_S；而且这一块自己那份时间没用完（_begin）。"""
         if not self.mimo or self.total is None:
             return False
         clip = sum(self.walls) / len(self.walls) if len(self.walls) >= 3 else MIMO_CLIP_S
-        return time.monotonic() - STARTED + max(0, self.total - self.at) * 2 * clip < MIMO_STEP_S
+        now = time.monotonic() - STARTED
+        return now + max(0, self.total - self.at) * 2 * clip < MIMO_STEP_S and (self.until is None or now < self.until)
+
+    def _begin(self, block):
+        """开始录第几块：把剩下的时间（到 MIMO_STEP_S 为止）按估计长短分给还没录的各块，这一块最多用自己那份（2027-01-02 加）。
+        前面没用完的，轮到下一块时重新分，自动归后面。01-01 前 4 块用掉 40 分钟（第 4 块一块录了 48 条），第 9 块起一句也没补成。
+        只会比原来早停、不会晚停；这份用完了，照时间紧时的老规矩录（整块最多重录 1–2 次）。"""
+        self.at, self.until, self.cap = block, None, 0
+        if self.total is None or os.environ.get(SHARE_ENV, "on").strip().lower() in Q._OFF:
+            return
+        self.cap = SAME_NAME_TRIES
+        w = self.weights or [1.0] * self.total
+        now = time.monotonic() - STARTED
+        self.until = now + max(0.0, MIMO_STEP_S - now) * w[block - 1] / (sum(w[block - 1:]) or 1.0)
+
+    def _hurry(self):
+        """为什么不补了：整步时间紧，还是这一块自己那份用完了（只写进日志）。"""
+        over = self.until is not None and time.monotonic() - STARTED >= self.until
+        return "这一段的补录时间用完了，留给后面的段" if over else "时间紧，不补了"
+
+    def _names(self, text, hyp):
+        """这段录音里每个英文名念准没有：{(第几句, 英文名): 念错了没有}。一句里同一个名字出现几次，有一次错就算错。"""
+        units = SP.split_units(text)
+        own, toks = SP._owner(units, spoken, Q.tokens) or [], Q.tokens(spoken(text))
+        wrong = {(x["起"], x["原稿"]) for x in Q.latin_misreads(spoken(text), hyp)}
+        out = {}
+        for run in Q._latin_runs(spoken(text), toks) if own else []:
+            name = " ".join(toks[k] for k in run)
+            at = (units[own[run[0]]].strip(), name)
+            out[at] = out.get(at, False) or (run[0], name) in wrong
+        return out
+
+    def _count(self, block, piece, hyp):
+        """补了一次：这几句里每个英文名连着几次没念准（念准一次就重新数）。返回已经到 cap 的名字。"""
+        if not (self.cap and self.mimo) or hyp is None:
+            return []
+        for (u, name), wrong in self._names(piece, hyp).items():
+            self.worn[(block, u, name)] = self.worn.get((block, u, name), 0) + 1 if wrong else 0
+        return self._worn_out(block, SP.split_units(piece))
+
+    def _worn_out(self, block, units, a=0, z=None):
+        """第 a–z 句里，连着补了 cap 次都没念准的英文名。"""
+        if not (self.cap and self.mimo):
+            return []
+        us = {u.strip() for u in units[a:None if z is None else z + 1]}
+        return sorted({name for (b, u, name), n in self.worn.items() if b == block and u in us and n >= self.cap})
+
+    def _given_up(self, block, text, q):
+        """这一条要重录只剩英文名没念准，而且每一处都已经连着补到 cap 次：不再为它们多录整块。"""
+        if not self.cap or not q.get("需重录") or Q.needs_listen(q) or not q.get("英文读音"):
+            return False
+        units = SP.split_units(text)
+        own = SP._owner(units, spoken, Q.tokens) or []
+        return all(x["起"] < len(own) and self.worn.get((block, units[own[x["起"]]].strip(), x["原稿"]), 0) >= self.cap for x in q["英文读音"])
 
     def prefetch(self, jobs):
         """MiMo：[(配置, 文字, 第几条)] 几条一起先录好、放进缓存，轮到时 _clip 直接拿。录不成的不管，轮到它再照旧单独录（那时才报错）。"""
@@ -1089,9 +1150,9 @@ class _Taker:
         (CACHE / "chunks" / f"{key}.wav").write_bytes(wav)
         (CACHE / "chunks" / f"{key}.json").write_text(json.dumps(usage, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    def _more(self, usual):
-        """最多重录几次：MiMo 不花钱，时间还早就按 MIMO_RETAKES；Gemini 和时间紧了的照旧。"""
-        return max(usual, Q.MIMO_RETAKES) if self._early() else usual
+    def _more(self, usual, given_up=False):
+        """最多重录几次：MiMo 不花钱，时间还早就按 MIMO_RETAKES；Gemini、时间紧了的、只剩补不好的名字（_given_up）的照旧。"""
+        return max(usual, Q.MIMO_RETAKES) if self._early() and not given_up else usual
 
     def one(self, cfg, text, est, t, tag, block, measure=None, soft=False):
         t0 = time.monotonic()
@@ -1207,7 +1268,7 @@ class _Taker:
     def _patch(self, cfg, text, est, takes, tag, block, measure=None):
         """只重录念错的那几句、接回底条（sentence_patch.py 文件头）。返回 (新的一条或 None, 一句话)。预算不够、接不好都不报错。"""
         if self.mimo and not self._early():
-            return None, "时间紧，不补了"
+            return None, self._hurry()
         try:
             cand = []
             for x in takes:
@@ -1242,9 +1303,13 @@ class _Taker:
             ks = list(range(tries))
             if self.mimo:                      # 换了底条再补同一句：先用上次念对的，再录新的，念错的那几条不重试
                 ks = self.said_ok.get(piece, []) + [self.tried.get(piece, 0) + i for i in ks]
+            worn = self._worn_out(block, units, a, z)
+            if worn:                           # 这一句的这个名字已经连着补到上限：只拿以前念对、留着的试，不再录新的
+                why = "、".join(worn) + f" 已经连着 {self.cap} 次没念准，不再补这句"
+                ks = self.said_ok.get(piece, [])
             for m, k in enumerate(ks):
                 if self.mimo and not self._early():
-                    why = "时间紧，不补了"
+                    why = self._hurry()
                     break
                 if self.mimo and m % MIMO_WORKERS == 0:
                     self.prefetch([(cfg, piece, i) for i in ks[m:m + MIMO_WORKERS]])
@@ -1261,6 +1326,7 @@ class _Taker:
                 good, rec = SP.fit(old, y, *near, free=self.mimo)
                 if pace:
                     rec["变速倍数"] = pace
+                j = None
                 if good:                       # 接得上的才花时间对稿、量音色
                     j = self._judge(*got, piece, pest, k, measure)
                     if j["qc"].get("需重录"):
@@ -1281,6 +1347,12 @@ class _Taker:
                     break
                 why = rec.get("不合适", why)
                 self.log(f"    补第 {a + 1}–{z + 1} 句，第{k + 1}次：{why}")
+                if k not in self.said_ok.get(piece, []):      # 接不上的没单独对稿，但几条一起听写时也听过（_hear），照样看名字念准没有
+                    worn = self._count(block, piece, j["qc"].get("转写") if j else self.hyps.get(got[0]))
+                    if worn:
+                        why = "、".join(worn) + f" 连着 {self.cap} 次没念准"
+                        self.log(f"    {why}：不再补这句")
+                        break
             if best is None and near_miss:
                 best = near_miss[1:]
             if best is None:
@@ -1320,7 +1392,10 @@ class _Taker:
         挑法见 pick_take。返回 (各条, 选中的, 把关记录)。
         废条（11-14 加，tts_qc.overlong：时长超过估计 2 倍、多 30 秒以上）不转写、不量，当"需重录"：先占对稿的重录次数；
         把关时挑出来的还是废条（各条都是废条），再占"最多再录"重录（记"为废条再录"）。都用完了还是废条，才补量一次、照旧标需人工复听。"""
-        self.at = block
+        self._begin(block)
+        if cfg.engine == "mimo" and self.until is not None:
+            now = time.monotonic() - STARTED
+            self.log(f"    补录时间：整步已用 {now:.0f} 秒，这一段最多再用 {self.until - now:.0f} 秒")
         takes = [self.one(cfg, text, est, 0, tag, block, measure)]
         patching = self.patching and self.qc and (cfg.engine in GEMINI_ENGINES or self.mimo) and SP.switch()[0]
         while takes[-1]["qc"].get("需重录"):
@@ -1334,8 +1409,8 @@ class _Taker:
             q = takes[-1]["qc"]
             if Q.rare_only(q) and len(takes) > 1:
                 break
-            only_new = Q.misread_only(q)
-            if len(takes) < 1 + self._more(self.retakes) and not only_new:
+            only_new, over = Q.misread_only(q), self._given_up(block, text, q)
+            if len(takes) < 1 + self._more(self.retakes, over) and not only_new:
                 takes.append(self.one(cfg, text, est, len(takes), tag, block, measure))
             elif Q.misread(q) and len(takes) < 1 + self._more(max(self.retakes, Q.MISREAD_RETAKES)):
                 # 11-15：数字不符、复核念错最多重录 2 次；预算不够就不录（不报错、不换备用声音），照旧标需人工复听
@@ -1371,6 +1446,7 @@ class _Taker:
                     why = "为语速再录"
                     self.log(f"    语速和目标差 {b['语速判']['相差']:+.1%}（超过 12%）：为语速重录")
                 elif (self._early() and b["qc"].get("需重录") and not Q.needs_listen(b["qc"]) and not Q.rare_only(b["qc"])
+                      and not self._given_up(block, text, b["qc"])
                       and sum(1 for x in takes if not x.get("句子补录")) < 1 + Q.MIMO_RETAKES):
                     why = "为英文读音再录"           # 12-28：音高合适的那条还有常见英文名没念准，时间够就接着录
                     self.log("    " + "；".join(b["qc"]["原因"])[:120] + "：为英文读音重录")
@@ -1810,7 +1886,7 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
     (CACHE / "chunks").mkdir(parents=True, exist_ok=True)
     gate = gate or Q.gate_settings()
     taker = _Taker(ledger, fresh, qc, retakes, log, gate, patching)
-    taker.total = len(chunks)
+    taker.total, taker.weights = len(chunks), [ch["est_seconds"] for ch in chunks]
     if qc:
         _asr2_note(log)
     qc_rows, finals = [], []

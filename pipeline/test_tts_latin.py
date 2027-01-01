@@ -208,9 +208,10 @@ class Retakes(T.Base):
         self.assertFalse(best["音高"]["超出"])
 
     def test_second_round_uses_new_clips(self):
-        """同一句换了底条再补：上一轮念错的那几条不重试，接着往后录。"""
+        """同一句换了底条再补：上一轮念错的那几条不重试，接着往后录。（2027-01-02 起连着 4 次没念准就停，见 test_tts_share；这里关掉那条。）"""
         n0 = 1 + SP.FREE_TRIES + 1                    # 第 1 条整块＋补 8 次都错＋第 2 条整块
-        _, best, _ = self.go(lambda n, t: {"say": t.replace(*WRONG)} if n < n0 else {})
+        with mock.patch.dict(os.environ, {"FD_MIMO_SHARE": "off"}):
+            _, best, _ = self.go(lambda n, t: {"say": t.replace(*WRONG)} if n < n0 else {})
         self.assertEqual([len(t) > 30 for t in self.e.texts], [True] + [False] * SP.FREE_TRIES + [True, False])
         self.assertEqual(best["句子补录"]["底条"], 2)
         self.assertFalse(best["qc"]["需重录"])
