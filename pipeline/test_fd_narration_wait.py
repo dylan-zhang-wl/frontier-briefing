@@ -215,6 +215,126 @@ class Video(Base):
         self.assertEqual((self.labels(c), r.status, self.media), (["无声样片", "补录视频旁白·主声音", "补录后组装视频"], steps.DONE, REAL))
 
 
+class MimoMain(Base):
+    """2027-01-02 加：小米当主声音的平常日子也等导演（01-01 每天白录一遍第 6 步的旁白，10 分半）；只有真的临时换备用那天才先录。"""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.dict("os.environ", {"FD_MIMO_MAIN": "on"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    @staticmethod
+    def arg(cmd, name):
+        return cmd[cmd.index(name) + 1]
+
+    def go(self, director="写成", **k):
+        c = self.ctx(director, **k)
+        r = self.voice(c)
+        first = self.labels(c)
+        c.cmds.clear()
+        return c, r, first, self.video(c)
+
+    def test_waits_and_director_uses_mimo(self):
+        c, r11, first, r = self.go()
+        self.assertEqual([x.split("·")[0] for x in first], ["播客", "视频旁白"])
+        self.assertEqual(first[1], "视频旁白·配音前检查")
+        self.assertEqual((r11.extra["旁白等导演"], r11.extra["视频引擎"]), (True, "mimo"))
+        self.assertEqual((self.labels(c), r.status), (["无声样片", "视频导演"], steps.DONE))
+        cmd = dict(c.cmds)["视频导演"]
+        self.assertEqual((self.arg(cmd, "--engine"), self.arg(cmd, "--voice-budget")), ("mimo", "0.000"))
+        self.assertEqual(self.arg(cmd, "--budget"), str(steps.DIRECTOR_BUDGET + steps.DIRECTOR_MIMO_EXTRA))      # 小米录得慢，时间照给
+        self.assertFalse(any("备用" in w for w in r.warns))                          # 平常的日子，不该写成换了备用
+
+    def test_director_fails_records_with_mimo_first(self):
+        c, _, _, r = self.go("退回")
+        got = self.labels(c)
+        self.assertEqual((len(got), got[2].split("·")[0], got[3]), (4, "补录视频旁白", "补录后组装视频"))
+        self.assertEqual((self.arg(c.cmds[2][1], "--engine"), self.arg(c.cmds[2][1], "--budget-usd")), ("mimo", "0.000"))
+        self.assertIn("mimo", c.cmds[3][1])
+        self.assertEqual((r.status, self.media, r.extra["视频引擎"]["引擎"]), (steps.DONE, REAL, "mimo"))
+
+    def rescue(self, **k):
+        """小米补录也没成：谷歌接应。"""
+        c = self.ctx("退回", **k)
+        self.voice(c)
+        c.cmds.clear()
+        real = Ctx.run
+
+        def run(c_, step, cmd, label="", timeout=None, env=None):
+            if label.startswith("补录视频旁白") and "--engine" in [str(x) for x in cmd]:
+                c_.cmds.append((label, [str(x) for x in cmd]))
+                return 1, "Error: HTTP 503"
+            return real(c_, step, cmd, label, timeout, env)
+        with mock.patch.object(Ctx, "run", run):
+            return c, self.video(c)
+
+    def test_mimo_fails_google_rescues(self):
+        c, r = self.rescue()
+        got = [x for x in c.cmds if x[0].startswith("补录视频旁白")]
+        self.assertEqual(["--engine" in x[1] for x in got], [True, False])
+        self.assertGreater(float(self.arg(got[1][1], "--budget-usd")), 0)
+        self.assertLessEqual(float(self.arg(got[1][1], "--budget-usd")), 0.10)
+        self.assertEqual((r.status, self.media, r.extra["视频引擎"]["引擎"]), (steps.DONE, REAL, "gemini"))
+
+    def test_no_google_when_it_cannot(self):
+        """接应不能用（这一期没钱了）、命令行 --use-backup（云端测试）：只用小米，绝不花谷歌的钱。"""
+        real = steps.Voice.decide
+
+        def broke(s_, c_):
+            d = real(s_, c_)
+            if "接应" in d:
+                d["接应"].update({"能用": False, "视频预算": 0.0})
+            return d
+        with mock.patch.object(steps.Voice, "decide", broke):
+            c, r = self.rescue()
+        self.assertEqual(["--engine" in x[1] for x in c.cmds if x[0].startswith("补录")], [True])
+        self.assertEqual(r.status, steps.FAILED)
+        c = self.ctx("退回")
+        self.voice(c)
+        c.cmds.clear()
+        c.force_backup = True
+        self.video(c)
+        self.assertEqual(["--engine" in x[1] for x in c.cmds if x[0].startswith("补录视频旁白")], [True])
+
+    def test_google_rescued_podcast(self):
+        """小米播客没配成、谷歌接应的那天：导演写的旁白也用谷歌（和播客同一个声音）；导演没写成，先谷歌、不成再小米。"""
+        real = Ctx.run
+
+        def run(c_, step, cmd, label="", timeout=None, env=None):
+            if label.startswith("播客") and "--use-backup" in [str(x) for x in cmd]:
+                c_.cmds.append((label, [str(x) for x in cmd]))
+                return 1, "Error: HTTP 503"
+            return real(c_, step, cmd, label, timeout, env)
+        for director in ("写成", "退回"):
+            with mock.patch.object(Ctx, "run", run):
+                c, r11, _, r = self.go(director)
+            self.assertEqual((r11.extra["旁白等导演"], r11.extra["视频引擎"]), (True, "gemini"))
+            cmd = dict(c.cmds)["视频导演"]
+            self.assertEqual(self.arg(cmd, "--engine"), "gemini")
+            if director == "退回":
+                self.assertNotIn("--engine", c.cmds[2][1])
+
+    def test_real_backup_still_records_first(self):
+        """真的临时换备用（命令行 --use-backup；谷歌当主声音的月份钱不够）：照旧第 11 步先录。"""
+        c = self.ctx()
+        c.force_backup = True
+        r = self.voice(c)
+        self.assertNotIn("旁白等导演", r.extra)
+        self.assertIn("视频旁白·MiMo 备用", self.labels(c))
+        (self.issue / VJ).unlink()
+        with mock.patch.dict("os.environ", {"FD_MIMO_MAIN": "off"}), mock.patch.object(steps.Voice, "decide", lambda s_, c_: {
+                "用备用": True, "原因": "本月剩的钱不够录一整期", "播客预算": 0.0, "视频预算": 0.0}):
+            c = self.ctx()
+            r = self.voice(c)
+        self.assertNotIn("旁白等导演", r.extra)
+        self.assertIn("视频旁白·MiMo 备用", self.labels(c))
+
+    def test_plan_says_wait(self):
+        text = "\n".join(steps.BY_KEY["voice"].plan(self.ctx()))
+        self.assertIn("视频旁白：" + common.NARR_WAIT, text)
+
+
 class NeverPublishSilent(Base):
     def test_web2(self):
         wj(self.issue / "11_视频v3/video3_media.json", SILENT)
