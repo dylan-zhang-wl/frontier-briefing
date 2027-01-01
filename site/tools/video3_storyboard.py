@@ -312,10 +312,11 @@ def sub_wide_on():
     return str(os.environ.get("FD_SUB_WIDE") or "on").strip().lower() not in _OFF
 
 
-# 同日加，尝试版，默认关，等用户看过并排图再定：计数模板（tally）的大字（"5 个州"）从地图中间挪到地图下面（12-31 第 32–37 秒，
-# 大字压在州界和点亮的州上看不清）。FD_TALLY_BELOW=on 才写 tallybelow: true，别的画面不受影响。
+# 同日加，用户看过并排图定的（2027-01-01），默认开：计数模板（tally）的大字（"5 个州"）从地图中间挪到地图下面（12-31 第 32–37 秒，
+# 大字压在州界和点亮的州上看不清）；竖屏同时改成上下排、字放大（手机上州名、出处原来只有 5.4 像素）。
+# 开着才写 tallybelow: true（video3.js 的 TPL.tally、video3.css 的 .v3tally.below／.tall）；FD_TALLY_BELOW=off 和以前一样。
 def tally_below_on():
-    return str(os.environ.get("FD_TALLY_BELOW") or "off").strip().lower() in _ON
+    return str(os.environ.get("FD_TALLY_BELOW") or "on").strip().lower() not in _OFF
 
 
 # 11-22 加（画面两处叠压：分岔对照同侧小卡、压图对比卡超高）：画面防叠压。做法同上面几个，默认关；

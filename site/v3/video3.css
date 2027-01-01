@@ -535,10 +535,11 @@
 .v3tally .rg .em { font-size: 1.9em; }
 .v3tally .sn { position: absolute; left: 0; bottom: 0; font: 500 calc(1.1 * var(--u))/1.3 var(--v3-ui); color: var(--v3-ink2); }
 .v3tally.nomap .mp { flex: 0 1 36%; }
-/* 01-02 尝试版（数据写了 tallybelow 才有，默认不写）：大字挪到地图下面，不再压在州界和点亮的州上 */
+/* 01-02（数据写了 tallybelow 才有，FD_TALLY_BELOW=off 不写）：大字挪到地图下面，不再压在州界和点亮的州上；地图靠左，和大字、州名对齐成一组 */
+.v3tally.below .map svg { width: auto; max-width: 100%; }
 .v3tally.below .sn { position: static; margin-top: calc(.45 * var(--u)); }
+.v3tally .sn span { white-space: nowrap; }
 .v3tally.below .rg:not(.long) { position: static; transform: none; align-self: flex-start; margin-top: calc(.5 * var(--u)); font-size: calc(2.1 * var(--u)); }
-.v3p.portrait .v3tally.below .rg:not(.long) { font-size: calc(1.3 * var(--u)); margin-top: calc(.3 * var(--u)); }
 .v3tally .rg.long { position: static; transform: none; font-size: calc(2.0 * var(--u)); margin-top: calc(.6 * var(--u)); white-space: normal; }
 .v3tally .rg.long .em { font-size: 1.5em; }
 .v3tally.nomap .rg { position: static; transform: none; font-size: calc(3.2 * var(--u)); }
@@ -568,6 +569,24 @@
 .v3p.portrait .v3tally .lgd { font-size: calc(.8 * var(--u)); }
 .v3p.portrait .v3tally .lgd .k { width: calc(.7 * var(--u)); height: calc(.7 * var(--u)); }
 .v3p.portrait .v3tally .ft, .v3p.portrait .v3tally .sn { font-size: calc(.75 * var(--u)); }
+/* 01-02：竖屏的高卡（.tall，搭场景时按竖屏定的）上下排：标题、地图、大字、州名、方阵、出处。1.95cqw 的 --u 在手机上（播放器宽 354–358）约 6.9 像素，
+   最小的字 1.66 × 6.9 = 11.4 像素。选择器写长一点是为了压过上面 .v3p.portrait 那几条 */
+.v3p .v3stage .v3tally.tall { padding: calc(1.2 * var(--u)) calc(1.5 * var(--u)) calc(1 * var(--u)); gap: calc(1 * var(--u)); }
+.v3p .v3stage .v3tally.tall .hd { font-size: calc(2.15 * var(--u)); }
+.v3p .v3stage .v3tally.tall .bd2 { flex-direction: column; align-items: stretch; gap: calc(2.3 * var(--u)); }   /* 两组（地图＋几个州、方阵＋几项）之间留得比组内宽 */
+.v3p .v3stage .v3tally.tall .mp { flex: 1 1 0; min-height: 0; }
+.v3p .v3stage .v3tally.tall .map { flex: 0 1 auto; min-height: 0; display: flex; }
+.v3p .v3stage .v3tally.tall .map svg { max-height: 100%; }
+.v3p .v3stage .v3tally.tall .rg, .v3p .v3stage .v3tally.tall .sn, .v3p .v3stage .v3tally.tall .gw { flex: none; }
+.v3p .v3stage .v3tally.tall .rg { font-size: calc(2 * var(--u)); margin-top: calc(.4 * var(--u)); }
+.v3p .v3stage .v3tally.tall .sn { font-size: calc(1.66 * var(--u)); margin-top: calc(.5 * var(--u)); text-wrap: balance; }
+.v3p .v3stage .v3tally.tall .gw { gap: calc(.9 * var(--u)); }
+.v3p .v3stage .v3tally.tall .cl { font-size: calc(1.75 * var(--u)); }
+.v3p .v3stage .v3tally.tall .grid { grid-template-columns: repeat(var(--cols, 7), minmax(0, calc(2.4 * var(--u)))); gap: calc(.28 * var(--u)); }
+.v3p .v3stage .v3tally.tall .lgd { font-size: calc(1.66 * var(--u)); gap: calc(.3 * var(--u)) calc(1.6 * var(--u)); }
+.v3p .v3stage .v3tally.tall .lgd .k { width: calc(1.3 * var(--u)); height: calc(1.3 * var(--u)); }
+.v3p .v3stage .v3tally.tall .ft { font-size: calc(1.66 * var(--u)); }
+.v3p.dark .v3stage .v3tally.tall .ft, .v3p.dark .v3tally.below .ft { color: var(--v3-ink2); }   /* 深色时出处那行会落在地图光圈上，浅一号的灰看不清 */
 /* 竖屏：带题图的要点卡改成上图下字（卡片高度随字走，左右排时图会被压成一条） */
 .v3p.portrait .v3card.v3qc.img { flex-direction: column; }
 .v3p.portrait .v3qc.img .ph { flex: none; aspect-ratio: 2.2 / 1; }

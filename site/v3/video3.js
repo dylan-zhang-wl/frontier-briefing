@@ -2182,12 +2182,15 @@
     startT: function (b) { return bt(b, 'head', bt(b, 'show', firstT(b))); },
     build: function (b) {
       var g = b._.g, pal = this.pal, L = this.P.L, Z = b._.o, geo = b.geo || null;
-      var PW = 17, PH = 9.4, M = Math.max(1, Math.min(120, Math.round(+(b.count || {}).value || 1))), K = Math.max(0, Math.min(M - 1, Math.round(+(b.except || {}).value || 0)));
+      // 01-02（数据写了 tallybelow）：大字挪到地图下面。竖屏（tall）改成上下排：地图、大字、州名、方阵、出处，玻璃卡跟着变高，
+      // 字才放得大——并排的老样子在手机上（播放器宽约 358 像素）州名、出处只有 5.4 像素，州名多一点就伸出玻璃卡
+      var bl = !!this.P.v.tallybelow, tall = bl && this.P.sw < this.P.sh;
+      var PW = 17, PH = !tall ? 9.4 : (geo && geo.outline ? 19 : 11), cy = PH / 2 + 0.7, M = Math.max(1, Math.min(120, Math.round(+(b.count || {}).value || 1))), K = Math.max(0, Math.min(M - 1, Math.round(+(b.except || {}).value || 0)));
       Z.M = M; Z.K = K;
       Z.panel = new THREE.Mesh(new THREE.PlaneGeometry(PW, PH), this.panelMat(PW, PH, { radius: 0.6, alpha: pal.dark ? 0.42 : 0.55, edgeGlow: 0.9 }));
-      Z.panel.position.set(0, 5.4, 0); Z.panel.material.uniforms.uFade.value = 0; g.add(Z.panel); this.glass.push(Z.panel);
-      b._.shA = this.bshot(b, [0, 5.4, 0], 0, 4, PW * 1.16, PH * 1.2, { pk: 1 });   // 竖屏也装下整张卡（不裁两边）
-      var cols = M <= 10 ? M : (M <= 24 ? 6 : (M <= 49 ? 7 : (M <= 80 ? 10 : 12)));
+      Z.panel.position.set(0, cy, 0); Z.panel.material.uniforms.uFade.value = 0; g.add(Z.panel); this.glass.push(Z.panel);
+      b._.shA = this.bshot(b, [0, tall ? cy - 0.5 : cy, 0], 0, 4, PW * 1.16, PH * 1.2, { pk: 1 });   // 竖屏也装下整张卡（不裁两边）；高卡稍微抬高，不压字幕
+      var cols = M <= 10 ? M : (tall ? (M <= 48 ? 16 : (M <= 80 ? 20 : 24)) : (M <= 24 ? 6 : (M <= 49 ? 7 : (M <= 80 ? 10 : 12))));
       var cells = ''; for (var i = 0; i < M; i++) cells += '<i data-k="' + i + '"></i>';
       var map = '';
       if (geo && geo.outline) {
@@ -2199,21 +2202,26 @@
       }
       var lit = (geo && geo.lit) || [], rg = S2(b.region, L) || '';
       // 点亮的州名写在轮廓下面一行；大字里已经写了这几个州就不重复
-      var sn = lit.map(function (s0) { return tx(s0.n, L); }).filter(function (x) { return x && rg.indexOf(x) < 0; }).join(L === 'en' ? ', ' : '、');
-      var html = '<div class="v3tally' + (map ? (this.P.v.tallybelow ? ' below' : '') : ' nomap') + '">' + (b.head ? '<div class="hd">' + esc(S2(b.head, L)) + '</div>' : '') +
+      var sn = lit.map(function (s0) { return tx(s0.n, L); }).filter(function (x) { return x && rg.indexOf(x) < 0; });
+      if (bl) {   // 州名一个个包起来，换行只在顿号后面（原来会断成"堪｜萨斯州"）；太多了列到放得下为止，后面写"等"（点亮的州地图上都有）
+        var lim = tall ? (M > 48 ? 20 : 60) : 120, used = 0, n0 = 0;
+        while (n0 < sn.length && (used += sn[n0].length * (L === 'en' ? 0.52 : 1) + 1) <= lim) n0++;
+        sn = sn.slice(0, n0).map(function (x, i) { return '<span>' + esc(x) + (i < n0 - 1 ? (L === 'en' ? ',' : '、') : (n0 < sn.length ? (L === 'en' ? ', etc.' : '等') : '')) + '</span>'; }).join(L === 'en' ? ' ' : '<wbr>');
+      } else sn = esc(sn.join(L === 'en' ? ', ' : '、'));
+      var html = '<div class="v3tally' + (map ? (bl ? ' below' : '') : ' nomap') + (tall ? ' tall' : '') + '">' + (b.head ? '<div class="hd">' + esc(S2(b.head, L)) + '</div>' : '') +
         '<div class="bd2"><div class="mp">' + map + (rg ? '<div class="rg' + (rg.replace(/\s/g, '').length > (L === 'en' ? 14 : 7) ? ' long' : '') + '" data-p="rg">' + emph(rg) + '</div>' : '') +
-        (sn ? '<div class="sn" data-p="sn">' + esc(sn) + '</div>' : '') + '</div>' +
+        (sn ? '<div class="sn" data-p="sn">' + sn + '</div>' : '') + '</div>' +
         '<div class="gw"><div class="cl" data-p="cl">' + emph(S2((b.count || {}).label, L), true) + '</div>' +
         '<div class="grid" style="--cols:' + cols + '">' + cells + '</div>' +
         '<div class="lgd">' + (b.lit ? '<span data-p="lo"><i class="k on"></i>' + esc(S2(b.lit, L)) + '</span>' : '') +
         (K && (b.except || {}).label ? '<span data-p="lx"><i class="k ex"></i>' + esc(S2(b.except.label, L)) + '</span>' : '') + '</div></div></div>' +
         (b.note ? '<div class="ft">' + esc(S2(b.note, L)) + '</div>' : '') + '</div>';
-      Z.lb = this.label(html, { obj: Z.panel, at: V3(0, 0, 0.05), shot: b._.shA, min: 0.3, max: 1.6, fitW: PW * 0.94, fitH: PH * 0.92 });
+      Z.lb = this.label(html, { obj: Z.panel, at: V3(0, 0, 0.05), shot: b._.shA, min: 0.3, max: 1.6, fitW: PW * 0.94, fitH: PH * (tall ? 0.96 : 0.92), tight: tall });
       var root = Z.lb.el;
       Z.cells = root.querySelectorAll('.grid i'); Z.ln = root.querySelector('path.ln'); Z.fill = root.querySelector('path.fill');
       Z.bd = root.querySelector('path.bd'); Z.lits = root.querySelectorAll('path.lit');
       this.shadow(PW * 1.1, 4, g, 0, 0.6, 0.9);
-      b._.enterAt = V3(-PW / 2, 1, 0); b._.exitAt = V3(PW / 2 - 2, 1, 0); b._.headAt = V3(0, 10.4, 0);
+      b._.enterAt = V3(-PW / 2, 1, 0); b._.exitAt = V3(PW / 2 - 2, 1, 0); b._.headAt = V3(0, PH + 1, 0);
     },
     tl: function (b, a) {
       var Z = b._.o, c = b._.c, hd = bt(b, 'head', null), show = bt(b, 'show', hd != null ? hd + 0.6 : c.vs + 0.6);
