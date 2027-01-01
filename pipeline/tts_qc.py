@@ -989,10 +989,28 @@ LATIN_KNOWN = frozenset("""openai anthropic meta the verge deepseek adobe inform
 LATIN_EXACT = frozenset({"anthropic"})
 LATIN_LETTERS = 4
 _LATIN_REASON = "英文读音："
+_HAN = "写成了汉字："
 
 
 def _latin_reason(lat):
-    return _LATIN_REASON + "、".join(f"{x['原稿']}（听写成 {x['转写'] or '没有'}）" for x in lat)
+    return _LATIN_REASON + "、".join(f"{x['原稿']}（{'' if x['转写'].startswith(_HAN) else '听写成 '}{x['转写']}）" for x in lat)
+
+
+def _latin_heard(run, pos, H, best):
+    """没念准的这一处，记录里写听成了什么（2027-01-02 加，只管记录，不管判不判错）。名字常被听写成汉字（一串音译），
+    原来只认英文字母，记成"没有"，看的人会以为漏念。看对齐里这个名字前后、到最近一个对上的字为止（两边各最多 6 步）：
+    那里只有汉字就写"写成了汉字：……"；有字母就写最像的那段 best；什么都没有才写"没有"。"""
+    ks = [s for s, (_, i, _) in enumerate(pos) if i is not None and run[0] <= i <= run[-1]]
+    a, b = ks[0], ks[-1]
+    while a and pos[a - 1][0] != "E" and ks[0] - a < 6:
+        a -= 1
+    while b + 1 < len(pos) and pos[b + 1][0] != "E" and b - ks[-1] < 6:
+        b += 1
+    got = [H[j] for _, _, j in pos[a:b + 1] if j is not None]
+    han = "".join(t for t in got if re.match(r"[\u3400-\u9fff]", t))
+    if han and not (best and any(re.match(r"[a-z]", t) for t in got)):
+        return _HAN + han
+    return best or "没有"
 
 
 def _latin_runs(ref_text, R):
@@ -1009,7 +1027,8 @@ def _latin_runs(ref_text, R):
 
 
 def latin_misreads(ref_text, hyp_text, near=None, names=None):
-    """→ [{"原稿", "转写", "像", "常见", "起", "止"}]：起、止是原稿记号（tokens）里的下标，补句子时用来找是哪一句。"""
+    """→ [{"原稿", "转写", "像", "常见", "起", "止"}]：起、止是原稿记号（tokens）里的下标，补句子时用来找是哪一句。
+    转写只给人看（_latin_heard）：最像的那段字母，或者"写成了汉字：……"（这时"像"记 0），或者"没有"。"""
     R, H = tokens(ref_text), tokens(hyp_text)
     runs = _latin_runs(ref_text, R)
     if not runs:
@@ -1021,7 +1040,8 @@ def latin_misreads(ref_text, hyp_text, near=None, names=None):
             for w in tokens(str(e["名字"])):
                 also[w] = [_squash(f) for f, _ in e["误读"]]
     at, last = {}, 0
-    for _, i, j in _ref_positions(align(R, H)):
+    pos = _ref_positions(align(R, H))
+    for _, i, j in pos:
         last = j if j is not None else last
         if i is not None:
             at[i] = last
@@ -1043,7 +1063,8 @@ def latin_misreads(ref_text, hyp_text, near=None, names=None):
         near_by = _squash("".join(H[lo:hi]))
         off = not near and any(R[k] in LATIN_EXACT and R[k] not in near_by for k in run)
         if off or best[0] < (near or (LATIN_STRICT if known else LATIN_NEAR)):
-            out.append({"原稿": " ".join(R[k] for k in run), "转写": best[1], "像": round(best[0], 2), "常见": known,
+            heard = _latin_heard(run, pos, H, best[1])
+            out.append({"原稿": " ".join(R[k] for k in run), "转写": heard, "像": 0.0 if heard.startswith(_HAN) else round(best[0], 2), "常见": known,
                         "起": run[0], "止": run[-1] + 1})
     return out
 

@@ -76,6 +76,37 @@ class Rule(unittest.TestCase):
         self.assertEqual({k: v for k, v in b.items() if k not in ("英文读音", "原因", "需重录")},
                          {k: v for k, v in a.items() if k not in ("原因", "需重录")})
 
+    def heard(self, ref, hyp):
+        return [(x["原稿"], x["转写"]) for x in Q.latin_misreads(ref, hyp)]
+
+    def test_written_in_chinese_is_not_missing(self):
+        """名字听写成了汉字：记那几个字；那里真的什么都没有，才记"没有"。判不判错和以前一样。"""
+        h = said("安聪普")
+        self.assertEqual(self.heard(LINE, h), [("anthropic", "写成了汉字：安聪普")])
+        self.assertEqual(self.heard(LINE, said("")), [("anthropic", "没有")])
+        self.assertEqual(self.heard("律师 Patil 在信里说，要改。", "律师帕丘在信里说,要改。"), [("patil", "写成了汉字：帕丘")])
+        a, b = Q.check(LINE, h, latin=True), Q.check(LINE, said(""), latin=True)
+        self.assertIn("英文读音：anthropic（写成了汉字：安聪普）", a["原因"])
+        self.assertIn("英文读音：anthropic（听写成 没有）", b["原因"])
+        self.assertEqual(Q.listen_fields(a)["英文读音（请你耳听）"], [{"原稿": "anthropic", "转写": "写成了汉字：安聪普", "像": 0.0}])
+        self.assertFalse(Q.needs_listen(a))
+        self.assertEqual(Q.heard_alone(a, lambda x: True)["英文读音_单句听写对"], [{"原稿": "anthropic", "转写": "写成了汉字：安聪普"}])
+
+    def test_neighbour_word_is_not_what_was_heard(self):
+        """旁边另一个英文词（已经对上它自己的原稿）不算这个名字听成的样子；这个名字那里只有汉字，就记汉字。"""
+        self.assertEqual(self.heard("模型 River 1 Base，四个人用。", "模型River1倍,四个人用。"), [("base", "写成了汉字：倍")])
+
+    def test_letters_still_shown_as_letters(self):
+        self.assertEqual(self.heard(LINE, said("Enterapixel")), [("anthropic", "enterapixel")])
+        self.assertEqual(self.heard("按 Mooth 的分析，应用会变少。", "按moos分析,应用会变少。"), [("mooth", "moos")])
+
+    def test_long_mismatch_shows_only_nearby_words(self):
+        """整句都没对上时，只记名字前后几个字，不把整句抄进来。"""
+        got = self.heard("今天先说一件小事，Patil 在信里说要改条款。", "春眠不觉晓处处闻啼鸟夜来风雨声花落知多少啊呀")
+        self.assertEqual(got[0][0], "patil")
+        self.assertTrue(got[0][1].startswith("写成了汉字："))
+        self.assertLessEqual(len(got[0][1]), len("写成了汉字：") + 14)
+
     def test_dialog_asks_only_for_mimo(self):
         for engine, want in (("mimo", True), ("gemini", False)):
             u = {"text": LINE, "est": 9.0, "cfg": SimpleNamespace(engine=engine)}
