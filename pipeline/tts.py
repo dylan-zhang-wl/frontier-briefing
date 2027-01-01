@@ -93,7 +93,8 @@ MiMo 备用声音念英文名（12-28 加，只管 engine=mimo，没有开关）
     · 句子级找平（--no-sentence-level 关）：每块按停顿切成句，整句响度偏离这一块中位数超过 1.5 LU 的拉到 0.5 LU 以内（线性、
       接缝 20 毫秒），在统一响度之前做。
     · 语速微调（--no-tempo-adjust 关）：每条和 参考语速 × 色板语速系数 比，6% 以内不动、6–12% 后期变速（不改音高，最多 8%）、
-      超过 12% 重录（共用最多再录和预算）。
+      超过 12% 重录（共用最多再录和预算）。2027-01-02 起小米（engine=mimo）只放慢、不加快（tempo_decision 的 slow_only，
+      环境变量 FD_MIMO_SLOW_ONLY=off 照旧）：01-01 有 3 段被加快 4–5%，用户听着偏快。周日对谈另算，没动。
     · 按日子把关时长（--no-duration-gate 关；--day-type 日常／周六／周日）：读那一天写稿提示词文末"程序检查"的"成片时长分钟"，
       配音前按字数估（含块间停顿、声音包），超出就停、不配音；配完按实际再算，超出时退出码 1。
     日常一期：$PY pipeline/tts.py 稿.md --host Shirley --style-map 稿.md --chapter-wavs --out 产出/人声
@@ -826,10 +827,16 @@ def trimmed_seconds(src, sr=24000, thresh_db=-50.0, head=0.08, tail=0.15):
     return (b - a) / sr
 
 
-def tempo_decision(rate, target, st=None):
+def slow_only_switch():
+    """小米的语速微调是不是只许放慢（2027-01-02 加，用户听着 01-01 那期偏快）：环境变量 FD_MIMO_SLOW_ONLY，没写按是，写 off 和以前一样。"""
+    return os.environ.get("FD_MIMO_SLOW_ONLY", "on").strip().lower() not in Q._OFF
+
+
+def tempo_decision(rate, target, st=None, slow_only=False):
     """语速微调：rate（这一块／一轮的字／秒）和 target（参考 × 色板语速系数）比。返回 {"相差", "处理", "变速倍数"}：
     差在"不动以内"（6%）→ 不动；在"后期调以内"（12%）→ 后期变速（atempo，不改音高）调到差"调到以内"（3%），最多调"最多调"（8%）；
-    再多 → "重录"（调用方按音高、音色把关同样的规矩再录，共用最多再录和预算；录不了就用最接近的一条，再按上限变速）。"""
+    再多 → "重录"（调用方按音高、音色把关同样的规矩再录，共用最多再录和预算；录不了就用最接近的一条，再按上限变速）。
+    slow_only（2027-01-02 加，只有单人播客、视频旁白用小米时给）：念得比目标慢的不加快，只有念快了才放慢。慢过 12% 照旧重录，录到头还慢也不加快。"""
     st = st or tempo_settings()
     if not rate or not target:
         return {"相差": None, "处理": "不判", "变速倍数": 1.0}
@@ -839,6 +846,8 @@ def tempo_decision(rate, target, st=None):
         return dict(out, 处理="不动", 变速倍数=1.0)
     want = (1 + np.sign(d) * st["调到以内"]) / (1 + d)        # atempo 倍数：>1 加快、<1 放慢
     f = float(min(1 + st["最多调"], max(1 - st["最多调"], want)))
+    if slow_only and f > 1:
+        return dict(out, 处理="不动" if abs(d) <= st["后期调以内"] else "重录", 变速倍数=1.0, 说明="小米只放慢、不加快")
     return dict(out, 处理="后期调" if abs(d) <= st["后期调以内"] else "重录", 变速倍数=round(f, 4),
                 调后相差=round(rate * f / target - 1, 4))
 
@@ -1592,7 +1601,7 @@ def _resolve_ref(pitch_ref, cfg, rate_ref=None):
     return {"音高Hz": float(pitch_ref), "语速": rate_ref, "来自": "调用时给的"}
 
 
-def _pitch_measure(ref, gate, chk=None, rate_target=None, text=None):
+def _pitch_measure(ref, gate, chk=None, rate_target=None, text=None, slow_only=False):
     """每一条配完要量的：音高（有参考才量）、音色（有音色把关才量，用原始块）、语速（第十轮：给了 rate_target 才量，
     字数 ÷ 去首尾静音秒数，和目标比，见 tempo_decision）。都没有就返回 None。"""
     has_pitch = bool(ref and ref.get("音高Hz"))
@@ -1608,7 +1617,7 @@ def _pitch_measure(ref, gate, chk=None, rate_target=None, text=None):
             out["音色"] = chk.segment(tk["raw"])
         if rate_target:
             secs = trimmed_seconds(tk["raw"])
-            out["语速判"] = tempo_decision(Q.speech_rate(spoken(text), secs), rate_target)
+            out["语速判"] = tempo_decision(Q.speech_rate(spoken(text), secs), rate_target, slow_only=slow_only)
         return out
     return m
 
@@ -1946,12 +1955,14 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
             rref = ref if (ref and ref.get("语速")) else (Q.reference_for(ccfg) or {})
             rate_target = round(rref["语速"] * rate_coef(ch), 3) if rref.get("语速") else None
         takes, best, info = taker.series(ccfg, ch["text"], ch["est_seconds"], tag, ch["index"] + 1,
-                                         _pitch_measure(ref, gate, chk, rate_target, ch["text"]))
+                                         _pitch_measure(ref, gate, chk, rate_target, ch["text"],
+                                                        slow_only=cfg.engine == "mimo" and slow_only_switch()))
         if Q.needs_listen(best["qc"]):
             log(f"    ⚠ {tag} 重录后仍不理想，先用第{best['take']}条，需人工复听")
         # 后期：转 24k 单声道（语速微调时同时变速）→ 去首尾静音 →（句子级找平）→ 统一响度
         rd = best.get("语速判") or {}
         f = rd.get("变速倍数") if rd.get("处理") in ("后期调", "重录") else None
+        f = None if f == 1.0 else f          # 小米念慢了、重录用尽：不加快
         if f:
             log(f"    语速：{rd['字每秒']} 字／秒，目标 {rd['目标字每秒']}（差 {rd['相差']:+.1%}），后期变速 ×{f}")
         pinfo = {}
