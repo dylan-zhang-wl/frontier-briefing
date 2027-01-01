@@ -452,11 +452,31 @@
     else if (st.kind === 'headline' && hasVid()) a += '<span class="btn sm off" aria-disabled="true">' + ICON.film + esc(t('watch_seg')) + '<span class="t">' + esc(t('watch_none')) + '</span></span>';
     return a || extra ? '<div class="acts">' + a + (extra || '') + '</div>' : '';
   }
+  // 数字卡的值（2027-01-02）：在哪里可以断行、大约几个字宽（style.css 的 .kn-i b 按它缩字：放得下就是原来的 20 像素一行，
+  // 放不下先缩到 16，再不够就换行）。数字和单位粘住；"至"后面、"年"和月份之间可以断，"万亿个词元"这种在量词后面断。
+  function figText(v) {
+    var s = String(v == null ? '' : v).trim(), NB = '\u00a0', ZW = '\u200b';
+    if (/[\u3400-\u9fff]/.test(s)) {
+      s = s.replace(/ +/g, NB).replace(/年\u00a0(?=\d)/g, '年 ').replace(/([至到、，；→])(\u00a0?)(?=[^\s])/g, function (m, c, sp, i) {
+        return i && !/[不达]/.test(s.charAt(i - 1)) ? c + (sp ? ' ' : ZW) : m;      // “不到 10%”“达到 3 亿”不拆
+      }).replace(/(\d\u00a0?[十百千万亿]*[个名家人份台张枚次篇条块颗种款项位辆座])(?=[\u3400-\u9fff]{2})/g, '$1' + ZW);
+    } else {
+      s = s.replace(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)([a-z]*\.?) (?=\d)/g, '$1$2' + NB)
+        .replace(/(\d) (?=(?:thousand|million|billion|trillion|percent|[kmb]n?)\b)/gi, '$1' + NB).replace(/\b([A-Z]{2,3}|No\.) (?=\d)/g, '$1' + NB);
+    }
+    var w = 0;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charAt(i);
+      w += c === ZW ? 0 : /[\u2e80-\u9fff\uff00-\uff60\u3000-\u303f]/.test(c) ? 1 : /[\s.,:;'ijlftr()/|-]/.test(c) ? .32 : /[%—mwMW]/.test(c) ? .95 : /[A-Z]/.test(c) ? .7 : .5;
+    }
+    return { s: s, w: Math.max(1, Math.ceil(w * 10) / 10) };
+  }
   function numbersGrid(nums) {
     if (!nums || !nums.length) return '';
     return '<div class="kn">' + nums.map(function (n) {
       var v = lang === 'en' && n.value_en ? n.value_en : n.value;
-      return '<div class="kn-i"><b>' + esc(v) + '</b><span>' + esc(pick(n, 'label')) + citeTag(n.cite) + '</span></div>';
+      var f = figText(v);
+      return '<div class="kn-i"><b style="--w:' + f.w + '">' + esc(f.s) + '</b><span>' + esc(pick(n, 'label')) + citeTag(n.cite) + '</span></div>';
     }).join('') + '</div>';
   }
   function srcLine(st) { return st.sources && st.sources.length ? '<p class="srcline">' + esc(t('sources_of')) + ' ' + cites(st.sources) + '</p>' : ''; }

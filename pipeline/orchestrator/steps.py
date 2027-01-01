@@ -1934,7 +1934,7 @@ class Accept(Step):
     no, key, name = 16, "accept", "验收"
     timeout = 900
     check_text = ("shoot_v3（浅色、深色、手机）：无报错、不横向滚动、不缺字；首屏超过 2 MB 提醒；"
-                  "check_cites：上标不单独掉行；check_listen：'听这一段'从对的时间放；"
+                  "check_cites：上标不单独掉行；check_cards：卡片里的字超出自己的框就提醒（不挡发布）；check_listen：'听这一段'从对的时间放；"
                   "check_listen_text：'听这一段'跳到的地方转写一遍，像在讲别的条目就提醒、跳点之前已经在讲这一条也提醒（不挡发布）")
     fix_text = "任何一项不过：标'验收没过，不要发布'，停下来叫人（现在本来也不自动发布）"
 
@@ -1949,7 +1949,7 @@ class Accept(Step):
 
     def plan(self, c):
         return ["截图自检：node site/tools/shoot_v3.js <网页> 10_网页v3 10_网页v3/自检报告.json",
-                "上标：node site/tools/check_cites.js <网页>；听这一段：node site/tools/check_listen.js <网页>",
+                "上标：node site/tools/check_cites.js <网页>；卡片出框（只提醒）：node site/tools/check_cards.js <网页>；听这一段：node site/tools/check_listen.js <网页>",
                 "听这一段转写核对：$PY site/tools/check_listen_text.py <期目录> --out logs/听这一段_转写核对.json"]
 
     def run(self, c, how):
@@ -1991,6 +1991,7 @@ class Accept(Step):
             if l:
                 probs.append("%s 像素宽：%d 个上标单独掉行（%s）" % (w, len(l), "、".join(x.get("before", "")[-6:] for x in l[:3])))
         res["上标单独掉行"] = lonely
+        warns += self.cards(c, env, url, res)
         rc, out = c.run(self, ["node", TOOLS / "check_listen.js", url], "听这一段", env=env)
         lout = out
         has_pod = (c.state.step("web") or {}).get("附加", {}).get("播客", "无") != "无"
@@ -2013,6 +2014,25 @@ class Accept(Step):
         if probs:
             return R(FAILED, "验收没过 %d 项，不要发布" % len(probs), probs + warns, go_on=True)
         return R(DONE, "三种视图无报错、不横滚、不缺字；上标不掉行；" + listen_said(res, lout) + ("" if von else "（视频：关，这一期没有视频）"), warns)
+
+    def cards(self, c, env, url, res):
+        """2027-01-02 加：数字卡、今日数字里的字有没有超出自己的框（site/tools/check_cards.js，中英文 × 1440、390）。
+        只提醒，不挡发布：字压住旁边的卡难看，但不值得整期不出；检查没跑成也只提醒。"""
+        rc, out = c.run(self, ["node", TOOLS / "check_cards.js", url], "卡片出框", env=env)
+        rows = []
+        for line in out.splitlines():
+            if line.startswith('{"w":'):
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    pass
+        if rc != 0 or not rows:
+            res["卡片出框"] = "没跑成"
+            return ["卡片出框检查没跑成：" + "；".join(tail(out, 2))[:120]]
+        res["卡片出框"] = [dict(o, 宽=r["w"], 语言=r["lang"]) for r in rows for o in r.get("out") or []]
+        return ["%s 像素宽、%s：%d 张卡片的字超出自己的框（%s），会压住旁边的卡，请看一眼" % (
+                    r["w"], "中文" if r["lang"] == "zh" else "英文", len(r["out"]),
+                    "；".join("“%s”超出 %s 像素" % (o.get("text"), o.get("over")) for o in r["out"][:3])) for r in rows if r.get("out")]
 
     def listen_text(self, c, env, res):
         """11-15 加：每个'听这一段'从跳点截 20 秒播客转写一遍，和这一条、别的条目的网页文字比
