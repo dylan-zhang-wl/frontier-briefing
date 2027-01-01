@@ -297,7 +297,7 @@ class Doctor:
             "" if (not aon or have) else "照 cloud/asr2_requirements.txt 开头装 ~/.venvs/fd-asr2，模型下进 ~/.cache/fd-asr2（见 .github/workflows/frontier-daily.yml"
                                          "“装第二个听写模型”）；或把 fd_开关.json 的“对稿第二个听写模型”改成“关”")
         import pause_tiers as PT               # noqa: E402
-        ton, twhy = PT.switch()                # 2027-01-02 加：小米停顿分层（默认关）
+        ton, twhy = PT.switch()                # 2027-01-02 加：小米停顿分层（没写按关）
         self.add(OK, "小米停顿分层（开关）", "%s（%s）%s" % (ton or "关", twhy, "：小米配的播客，句末、段落的停顿放长一点（快到时长上限就少放）%s" % (
             "，逗号收短一点" if ton == PT.COMMAS else "") if ton else "：停顿照原样"))
 

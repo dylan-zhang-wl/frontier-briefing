@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""小米停顿分层（2027-01-02 加，同日重做；开关默认关）的测试。合成的假声音，不调模型、不花钱；整集那几个要 ffmpeg。
+"""小米停顿分层（2027-01-02 加，同日重做；用户 2027-01-01 定"开，逗号略收"）的测试。合成的假声音，不调模型、不花钱；整集那几个要 ffmpeg。
     $PY -m unittest pipeline/test_pause_tiers.py"""
 import hashlib
 import json
@@ -434,7 +434,7 @@ class Episode(unittest.TestCase):
         off, q, asked = self.run_it("off")
         self.assertEqual(asked, [])
         self.assertNotIn("停顿分层", json.dumps(q, ensure_ascii=False))
-        self.assertEqual(off, self.run_it("")[0])            # 没写环境变量：看 fd_开关.json，默认关
+        self.assertEqual(self.run_it("comma")[0], self.run_it("")[0])      # 没写环境变量：看 fd_开关.json，用户定的是"开，逗号略收"
         on, q, asked = self.run_it("on")
         self.assertNotEqual(off, on)
         self.assertEqual([len(a) for a in asked], [2])       # 各块一次听完，不是一块一个进程
@@ -514,9 +514,10 @@ class Episode(unittest.TestCase):
         self.assertEqual((off, asked), (on, []))
         self.assertIn("时间", q["整集"]["停顿分层"]["没做"])
 
-    def test_switch_file_says_off(self):
+    def test_switch_file_says_comma(self):
         d = json.loads((Path(tts.__file__).resolve().parents[1] / "fd_开关.json").read_text(encoding="utf-8"))
-        self.assertEqual(d["小米停顿分层"], "关")
+        self.assertEqual(d["小米停顿分层"], P.COMMAS)
+        self.assertNotIn("等用户", d["小米停顿分层_是什么"])
         self.assertIn("开，逗号略收", d["小米停顿分层_是什么"])
 
 

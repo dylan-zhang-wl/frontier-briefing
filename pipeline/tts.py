@@ -95,7 +95,7 @@ MiMo 备用声音念英文名（12-28 加，只管 engine=mimo，没有开关）
     · 语速微调（--no-tempo-adjust 关）：每条和 参考语速 × 色板语速系数 比，6% 以内不动、6–12% 后期变速（不改音高，最多 8%）、
       超过 12% 重录（共用最多再录和预算）。2027-01-02 起小米（engine=mimo）只放慢、不加快（tempo_decision 的 slow_only，
       环境变量 FD_MIMO_SLOW_ONLY=off 照旧）：01-01 有 3 段被加快 4–5%，用户听着偏快。周日对谈另算，没动。
-停顿分层（2027-01-02 加，开关"小米停顿分层"，默认关）：只管小米配的播客。各块都选定以后，整期一起把句末、段落的停顿放长一点
+停顿分层（2027-01-02 加，开关"小米停顿分层"，用户定"开，逗号略收"）：只管小米配的播客。各块都选定以后，整期一起把句末、段落的停顿放长一点
       （pause_tiers.py），要多听写一遍；成片要超过时长上限减 20 秒就少放或不放。写"开，逗号略收"时再把逗号收短一点。
     · 按日子把关时长（--no-duration-gate 关；--day-type 日常／周六／周日）：读那一天写稿提示词文末"程序检查"的"成片时长分钟"，
       配音前按字数估（含块间停顿、声音包），超出就停、不配音；配完按实际再算，超出时退出码 1。
@@ -141,7 +141,7 @@ import keys                      # noqa: E402
 import tts_engines as E          # noqa: E402
 import tts_qc as Q               # noqa: E402
 import sentence_patch as SP       # noqa: E402  （只重录念错的句子，开关默认关）
-import pause_tiers as PT          # noqa: E402  （小米停顿分层，开关默认关）
+import pause_tiers as PT          # noqa: E402  （小米停顿分层）
 import voice_print as VP         # noqa: E402  （音色把关；模型用到才加载，装不上就只记"未判"）
 
 # ============================ 可改区 ============================
@@ -1958,7 +1958,7 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
             + (f"；换成默认词的章：{swapped}" if swapped else ""))
     run_id = [cfg.ident(), text] + ([style_map] if style_map else []) + (
         [{"第十轮": [palette, level, tempo]}] if (palette or level or tempo) else [])
-    tiers = cfg.engine == "mimo" and qc and bool((duration or {}).get("区间分钟")) and PT.switch()[0]     # 小米停顿分层（默认关）；估不了成片时长的（视频旁白）不做
+    tiers = cfg.engine == "mimo" and qc and bool((duration or {}).get("区间分钟")) and PT.switch()[0]     # 小米停顿分层；估不了成片时长的（视频旁白）不做
     if tiers:
         run_id.append("停顿分层" + ("·逗号略收" if tiers == PT.COMMAS else ""))
     run = CACHE / "runs" / (_safe_name(out_dir.name) + "_" +
