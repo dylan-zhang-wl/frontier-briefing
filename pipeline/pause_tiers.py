@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """小米停顿分层（2027-01-02 加，同日按用户听后的意见重做；开关"小米停顿分层"，环境变量 FD_PAUSE_TIERS 优先，没写按关）。
+三档：关；开（只放长句末、段落）；开，逗号略收（句末、段落照放，逗号再收短一点）。
 
 为什么：01-01 第一期小米当主声音，用户听着该停的地方不够；试听后选"多停一点"，但要"别刻意停，做到最自然"。
 把 12-30、12-31（谷歌）和 01-01（小米）的成品按标点量过：句末两家差不多（中位 0.61 对 0.58 秒），段落小米短一截（0.82 对 0.69），
 逗号小米反而停得更久、更勤（0.245 对 0.29；四成多对八成的逗号有停顿）。逗号、句号、段落三层挨得近，听不出哪里是一句、一段的结尾。
 
-做法（只管小米配的播客；各块都选定以后一起做，不重录，只放长、不收短）：
+做法（只管小米配的播客；各块都选定以后一起做，不重录；"开"只放长、不收短）：
   1. 逐词时间（再听写一遍，带每个字的起止时刻）和原稿逐字对齐，找到每个标点落在哪段静音里（find）。
   2. 只放长句末和段落（lift）。不往一条线上拉：原来越长的加得越多，最短的几处（顺着往下说，谷歌也这样）几乎不加；
      快到"够长"那条线时加得越来越少，过了线不动。改完先后次序不变，同类停顿的标准差（长短差别有多大）不小于改前。
@@ -13,7 +14,12 @@
   3. 整期不能因为停顿超线（fit）：按声音包真实的排法算成片，要超过"区间上限减 20 秒"（工作日 14 分 40 秒）就按比例少放，
      直到一处不放；整期人声最多长 TOTAL。
   4. 只在静音里垫（stretch）：静音两头各留 KEEP_S 秒不碰，在最轻的那一小段垫它自己的底噪，接缝 FADE_S 秒淡入淡出。
+  5. 写"开，逗号略收"才做（trim）：句末、段落再往上加就超过谷歌、显得刻意，改为把逗号往谷歌那边收一点，三层才拉得开，省下的时间还能抵掉
+     放长的。0.2 秒以内的短逗号、0.7 秒以上的特别长的不动，中间的每处最多收 0.07 秒；先后次序不变，收完同类的标准差不小于谷歌的
+     0.118（会小就按比例少收，直到不收）；顿号仍不动。也只剪静音，两头各 KEEP_S 秒不碰。省下的秒数先算进成片，再定第 3 步放几成。
 对不准就不动：标点前后那两个字没对上、附近没有静音、有两段差不多长的静音、一段静音被两个标点同时认领。"""
+import json
+import os
 import re
 
 import numpy as np
@@ -27,6 +33,12 @@ SR = 24000
 # 0.61、0.82 乘 1.18 是 0.72、0.97，"够长"取谷歌 95% 分位（0.88、1.09）乘 1.18，约 1.0、1.25。01-01 整期算下来句末中位
 # 0.58 → 0.70、段落 0.69 → 0.90，人声长 1.6%。要再多停一点就加大第一个数（不要超过第三个减第二个，否则次序会乱）。
 LIFT = {"句末": (0.16, 0.65, 1.00), "段落": (0.28, 0.80, 1.25)}
+# 逗号略收：(最多收几秒, 停多久以内不收, 停到多久收满, 停过多久开始少收, 停到多久又不收)。01-01 的逗号 211 处，10%／25%／中位／75%／90% 是
+# 0.14／0.21／0.29／0.38／0.50，收完 0.14／0.21／0.26／0.33／0.43，谷歌 0.13／0.17／0.245／0.34／0.44；标准差 0.135 → 0.119。
+# 特别长的不收，是因为谷歌也有 0.5–0.6 秒的逗号，再收标准差就不够了。第一个数必须小于第三个减第二个，否则次序会乱。
+TRIM = {"逗号": (0.07, 0.20, 0.30, 0.50, 0.70)}
+SPREAD = 0.118            # 收完同类的标准差不小于这个（谷歌逗号的）
+COMMAS = "开，逗号略收"
 TOTAL = 0.03              # 整期人声最多变长多少
 SPARE_S = 20.0            # 离成片时长上限至少留几秒
 LEAST = 0.01              # 算下来不到这么多就不改（接缝本身要 10 毫秒）
@@ -39,7 +51,20 @@ BELOW_DB, FLOOR_DB = 40.0, -60.0         # 比最响一窗低 40 分贝（或低
 
 
 def switch():
-    return Q._switch(KEY, ENV)
+    """(哪一档, 从哪来的一句话)：""＝关，"开"，或 COMMAS。别的值认不出，按关。"""
+    def commas(v):
+        return re.sub(r"[\s，,、+＋]", "", str(v or "").lower()) in ("开逗号略收", "逗号略收", "comma", "commas", "oncomma")
+    env = str(os.environ.get(ENV) or "").strip()
+    if commas(env):
+        return COMMAS, f"环境变量 {ENV}={env}"
+    on, why = Q._switch(KEY, ENV)
+    if not on and env.lower() not in Q._OFF:
+        try:
+            if commas(json.loads(Q.SWITCH_FILE.read_text(encoding="utf-8")).get(KEY)):
+                return COMMAS, f"fd_开关.json 的“{KEY}”写着“{COMMAS}”"
+        except (OSError, ValueError, AttributeError):
+            pass
+    return "开" if on else "", why
 
 
 def pieces(text, paras=None):
@@ -149,13 +174,44 @@ def lift(pairs, scale=1.0):
     return out
 
 
-def fit(pairs, total, limit, voice_s):
-    """整期放几成：total(每处放长几秒) → 成片几秒，不许超过 limit；加起来不超过人声 voice_s 秒的 TOTAL。返回 (几成, 每处放长几秒)。"""
+def room(a, b, tempo=1.0):
+    """[a, b] 这段静音最多能收几秒（变速以后的秒数）：两头各留 KEEP_S，中间还要留一个接缝。"""
+    return (b - a - 2 * KEEP_S - FADE_S) / tempo
+
+
+def trim(pairs, rooms):
+    """逗号略收：返回每处改几秒（0 或负数）。rooms＝每处最多能收几秒。
+    收得动的先按 TRIM 的曲线收；有的静音太短收不够，比它长的就跟着少收，次序不乱。标准差小于 SPREAD 就整体按比例少收，直到不收。"""
+    out = [0.0] * len(pairs)
+    for kind, (most, start, full, less, none) in TRIM.items():
+        idx = sorted((i for i, (k, _) in enumerate(pairs) if k == kind), key=lambda i: pairs[i][1])
+        p = np.array([pairs[i][1] for i in idx])
+        if not len(p):
+            continue
+        want = most * np.clip((p - start) / (full - start), 0, 1) * np.clip((none - p) / (none - less), 0, 1)
+        can = np.maximum([rooms[i] for i in idx], 0.0)
+        for k in range(20, 0, -1):
+            d = np.minimum(want * k / 20, can)
+            d[d < LEAST] = 0.0
+            d = p - np.maximum.accumulate(p - d)
+            d[d < LEAST] = 0.0
+            if (p - d).std() >= SPREAD:
+                for i, v in zip(idx, d):
+                    out[i] = -float(v) if v else 0.0
+                break
+    return out
+
+
+def fit(pairs, total, limit, voice_s, cut=None):
+    """整期放几成：total(每处改几秒) → 成片几秒，不许超过 limit；放长的加起来不超过人声 voice_s 秒的 TOTAL。
+    cut＝trim 算好的每处收几秒：照收，省下的算进成片。返回 (几成, 每处改几秒)。"""
+    cut = cut or [0.0] * len(pairs)
     for k in range(20, 0, -1):
-        add = lift(pairs, k / 20)
-        if sum(add) <= TOTAL * voice_s and total(add) <= limit:
+        up = lift(pairs, k / 20)
+        add = [u + c for u, c in zip(up, cut)]
+        if sum(up) <= TOTAL * voice_s and total(add) <= limit:
             return k / 20, add
-    return 0.0, [0.0] * len(pairs)
+    return 0.0, list(cut)
 
 
 def _quietest(x, lo, hi, n):
@@ -165,12 +221,19 @@ def _quietest(x, lo, hi, n):
 
 
 def stretch(x, edits, sr=SR):
-    """edits＝[(静音起, 静音止, 放长几秒)]，返回新音频。静音太短、放不到 LEAST 的不动。"""
+    """edits＝[(静音起, 静音止, 放长几秒；负数是收短)]，返回新音频。静音太短、改不到 LEAST 的不动。"""
     k, f = int(KEEP_S * sr), int(FADE_S * sr)
     up = (1 - np.cos(np.linspace(0, np.pi, f))) / 2
     out, pos = [], 0
     for a, b, d in sorted(edits):
         lo, hi, n = int(round(a * sr)) + k, int(round(b * sr)) - k, int(round(d * sr))
+        if n < 0:
+            n = min(-n, hi - lo - f)
+            if n >= f:                                                   # 抽掉最轻的 n 个样本，接缝淡入淡出
+                i = _quietest(x, lo, hi, n + f)
+                out += [x[pos:i], x[i:i + f] * (1 - up) + x[i + n:i + n + f] * up]
+                pos = i + n + f
+            continue
         if n < f or hi - lo < 2 * f:
             continue
         m = min(hi - lo, int(0.12 * sr))

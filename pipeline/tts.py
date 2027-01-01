@@ -96,7 +96,7 @@ MiMo 备用声音念英文名（12-28 加，只管 engine=mimo，没有开关）
       超过 12% 重录（共用最多再录和预算）。2027-01-02 起小米（engine=mimo）只放慢、不加快（tempo_decision 的 slow_only，
       环境变量 FD_MIMO_SLOW_ONLY=off 照旧）：01-01 有 3 段被加快 4–5%，用户听着偏快。周日对谈另算，没动。
 停顿分层（2027-01-02 加，开关"小米停顿分层"，默认关）：只管小米配的播客。各块都选定以后，整期一起把句末、段落的停顿放长一点
-      （pause_tiers.py），要多听写一遍；成片要超过时长上限减 20 秒就少放或不放。
+      （pause_tiers.py），要多听写一遍；成片要超过时长上限减 20 秒就少放或不放。写"开，逗号略收"时再把逗号收短一点。
     · 按日子把关时长（--no-duration-gate 关；--day-type 日常／周六／周日）：读那一天写稿提示词文末"程序检查"的"成片时长分钟"，
       配音前按字数估（含块间停顿、声音包），超出就停、不配音；配完按实际再算，超出时退出码 1。
     日常一期：$PY pipeline/tts.py 稿.md --host Shirley --style-map 稿.md --chapter-wavs --out 产出/人声
@@ -1807,8 +1807,8 @@ def _finish(chapters, chunks, finals, qc_rows, calls, cfg, out_dir, run, title, 
             "chapters": chapters_out, "qc": qc_rows, "chapter_wavs": chapter_files}
 
 
-def _pause_tiers(kept, chapters, chunks, finals, qc_rows, duration, run, level, log):
-    """停顿分层（pause_tiers.py）：各块都选定、后期做完以后，整期一起算每处句末、段落放长几秒，再把改了的那几块从原录音重做一遍后期。
+def _pause_tiers(kept, chapters, chunks, finals, qc_rows, duration, run, level, log, commas=False):
+    """停顿分层（pause_tiers.py）：各块都选定、后期做完以后，整期一起算每处句末、段落放长几秒（commas：逗号再收短几秒），再把改了的那几块从原录音重做一遍后期。
     kept[i]＝(第 i 块选定的那一条, 变速倍数或 None)。改 finals、qc_rows，返回写进 qc.json 整集的记录。
     时间不够、听写出错就一块都不做：只做前几块，前后停顿会不一样。"""
     left = TIERS_UNTIL - (time.monotonic() - STARTED)
@@ -1836,7 +1836,8 @@ def _pause_tiers(kept, chapters, chunks, finals, qc_rows, duration, run, level, 
             return M.package_seconds([(chapters[c]["title"] or "全文", sum(v) + GAP_SECONDS * (len(v) - 1)) for c, v in sorted(per.items())],
                                      duration.get("声音包", "v3"))
         limit = duration["区间分钟"][1] * 60 - PT.SPARE_S
-        scale, add = PT.fit(pairs, total, limit, sum(secs))
+        cut = PT.trim(pairs, [PT.room(a, b, kept[i][1] or 1.0) for i, _, _, a, b in places]) if commas else None
+        scale, add = PT.fit(pairs, total, limit, sum(secs), cut)
         made = {}
         for i, ((best, f), ch) in enumerate(zip(kept, chunks)):
             edits = [(a, b, d * (f or 1.0)) for (k, _, _, a, b), d in zip(places, add) if k == i and d]
@@ -1856,12 +1857,18 @@ def _pause_tiers(kept, chapters, chunks, finals, qc_rows, duration, run, level, 
     for i, got in enumerate(found):
         qc_rows[i]["停顿分层"] = {"没把握": got["没把握"], "本来没停": got["本来没停"],
                               "放长": [{"标点": k, "秒": round(a, 2), "改前": round(p, 2), "改后": round(p + d, 2)}
-                                     for (j, k, p, a, _), d in zip(places, add) if j == i and d]}
-    rec = {"放几成": scale, "放长几处": sum(1 for d in add if d), "一共放长秒": round(sum(add), 1), "人声变长": round(sum(add) / (sum(secs) or 1), 4),
+                                     for (j, k, p, a, _), d in zip(places, add) if j == i and d > 0]}
+        if commas:
+            qc_rows[i]["停顿分层"]["收短"] = [{"标点": k, "秒": round(a, 2), "改前": round(p, 2), "改后": round(p + d, 2)}
+                                        for (j, k, p, a, _), d in zip(places, add) if j == i and d < 0]
+    rec = {"放几成": scale, "放长几处": sum(1 for d in add if d > 0), "一共放长秒": round(sum(d for d in add if d > 0), 1),
+           **({"逗号收短几处": sum(1 for d in add if d < 0), "逗号一共收短秒": round(-sum(d for d in add if d < 0), 1)} if commas else {}),
+           "人声变长": round(sum(add) / (sum(secs) or 1), 4),
            "成片预计秒": [round(total([0.0] * len(add)), 1), round(total(add), 1)], "成片不超过秒": limit,
            "没把握": sum(g["没把握"] for g in found), "本来没停": sum(g["本来没停"] for g in found),
            "改前": PT.table(pairs), "改后": PT.table(pairs, add)}
-    log(f"  停顿分层：放长 {rec['放长几处']} 处，共 {rec['一共放长秒']} 秒（人声 {rec['人声变长']:+.1%}）"
+    log(f"  停顿分层：放长 {rec['放长几处']} 处，共 {rec['一共放长秒']} 秒"
+        + (f"；逗号收短 {rec['逗号收短几处']} 处，共 {rec['逗号一共收短秒']} 秒" if commas else "") + f"（人声 {rec['人声变长']:+.1%}）"
         + (f"；离时长上限近，只放 {scale:.0%}" if scale < 1 else "") + f"；成片预计 {rec['成片预计秒'][0]} → {rec['成片预计秒'][1]} 秒，"
         f"不超过 {limit:g} 秒；用了 {time.monotonic() - t0:.0f} 秒")
     return rec
@@ -1953,7 +1960,7 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
         [{"第十轮": [palette, level, tempo]}] if (palette or level or tempo) else [])
     tiers = cfg.engine == "mimo" and qc and bool((duration or {}).get("区间分钟")) and PT.switch()[0]     # 小米停顿分层（默认关）；估不了成片时长的（视频旁白）不做
     if tiers:
-        run_id.append("停顿分层")
+        run_id.append("停顿分层" + ("·逗号略收" if tiers == PT.COMMAS else ""))
     run = CACHE / "runs" / (_safe_name(out_dir.name) + "_" +
                             hashlib.sha1(json.dumps(run_id, ensure_ascii=False)
                                          .encode()).hexdigest()[:8])
@@ -2060,7 +2067,7 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
                         "_ref": dict(ref, 语速=round(ref["语速"] * bt, 2)) if (bt and ref and ref.get("语速")) else ref,
                         "各条": [_take_row(x) for x in takes]})
 
-    tiers_rec = _pause_tiers(kept, chapters, chunks, finals, qc_rows, duration, run, level, log) if tiers else None
+    tiers_rec = _pause_tiers(kept, chapters, chunks, finals, qc_rows, duration, run, level, log, tiers == PT.COMMAS) if tiers else None
     extra = _timbre_finish(chk, chapters, [c["chapter"] for c in chunks], qc_rows, log)
     news = {}
     if host:
