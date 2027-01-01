@@ -1768,6 +1768,11 @@
 
   /* ---- 玻璃卡片：标题、一个大数字、1–4 根对比条（条长只是示意） ----
    * 11-07 补（都只在写了才有）：photo 压在配图上（卡片收小、站在图的右半边）；src_tag 卡片顶上的出处签；bars[].val 对比条末尾的数（如"1""约 3"）。 */
+  // 章首大图跟上旁白（2027-01-02，环境变量 FD_PHOTO_LEAD，默认开，组装数据写 photolead 时才起作用；没写和改之前逐像素一样）：
+  // 压在配图上的对比卡是一章的第一块时，镜头落点原来只看卡片（show + 0.9），配图说到得再早，镜头也在路上慢慢飞
+  // （12-31"训练"一章 73.6 秒说到图，镜头 81.9 秒才到；"加密"一章 44.8 秒说到，48.3 秒到）。现在配图说到后 PL_LAND 秒到，
+  // 配图正好溶解完。没写配图时刻的（按 show − 0.3 出）算出来和原来一样；章中的不动：前一张卡还在讲，提前走会切掉它。
+  var PL = false, PL_LAND = 1.2;
   TPL.compare_panel = {
     ext: [5, 5], panel: true, extPhoto: [13.8, 5.0],
     startT: function (b) { return bt(b, 'show', firstT(b)); },
@@ -1805,7 +1810,11 @@
         o.last = Math.max(lastBar, kT || 0, ftEl ? fT : 0);
       }
     },
-    cams: function (b) { return [{ t: b._.o.show + 0.9, s: b._.shS, dur: 1.5, ease: 'io', arc: 6 }]; },
+    cams: function (b) {
+      var t = b._.o.show + 0.9;
+      if (PL && b._.first && b._.o.ovpT != null) t = Math.min(t, b._.o.ovpT + PL_LAND);      // 01-02：章首的配图说到了，镜头就要到（见 PL）
+      return [{ t: t, s: b._.shS, dur: 1.5, ease: 'io', arc: 6 }];
+    },
     settle: function (b) { return b._.o.last + 1.0; },
     explore: function (b) { return [1, b._.shS]; }
   };
@@ -3240,6 +3249,7 @@
     CS = !!this.v.cardsync;              // 11-21：卡片数值跟着旁白出（见 OVP_Z 上面 CS 的说明）
     CC = !!this.v.cardcue;               // 12-08：对比卡的数在收卡前出齐（见 CC 的说明）
     LG = !!this.v.layoutguard;           // 11-22：画面防叠压（见文件头 LG）
+    PL = !!this.v.photolead;             // 01-02：章首大图跟上旁白（见 PL 的说明）
     LX = !!this.v.lineexit;              // 12-26：换章收线（见文件头 LX）
     this.duration = +this.v.duration || 1;
     this.t = 0; this.base = 0; this.at = 0; this.playing = false; this.started = false; this.ended = false;

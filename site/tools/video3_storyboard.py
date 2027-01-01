@@ -293,6 +293,13 @@ def card_cue_on():
     return str(os.environ.get("FD_CARD_CUE") or "on").strip().lower() not in _OFF
 
 
+# 2027-01-02 加（12-31 审片："训练"一章开口就该出的整屏配图，晚了约 4 秒才看到）：章首大图跟上旁白。做法同 FD_CARD_CUE：
+# 只用环境变量 FD_PHOTO_LEAD 管，默认开，写 off 和改以前逐字节、逐像素一样。开着时数据多写 photolead: true，
+# 播放器让章首那一镜在配图说到后 1.2 秒内到位（video3.js 的 PL）。
+def photo_lead_on():
+    return str(os.environ.get("FD_PHOTO_LEAD") or "on").strip().lower() not in _OFF
+
+
 # 11-22 加（画面两处叠压：分岔对照同侧小卡、压图对比卡超高）：画面防叠压。做法同上面几个，默认关；
 # pipeline/orchestrator/common.py 的 layout_guard_switch 是同一套规则，两边要一起改。
 # 开着时组装数据只多写 layoutguard: true（video3_build），播放器 site/v3/video3.js 的 LG 读它；关着不写，视频和加开关以前逐像素一样。

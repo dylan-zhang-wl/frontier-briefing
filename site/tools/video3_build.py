@@ -1020,6 +1020,8 @@ def build(issue, mp3, marks, dur, al, T, titles, narr, sb, cards, facts, pl=None
     if gon:
         data["layoutguard"] = True
         say("  画面防叠压：开（%s）" % gwhy)
+    if SB.photo_lead_on():                       # 01-02：章首大图跟上旁白（video3.js 的 PL）；FD_PHOTO_LEAD=off 不写
+        data["photolead"] = True
     # 12-26：换章收线（video3.js 读 lineexit，见那边的 LX：时间轴、分岔路的线和节点跟着自己那一章退场）。关着时不写这个键
     xon, xwhy = SB.line_exit_switch()
     if xon:
