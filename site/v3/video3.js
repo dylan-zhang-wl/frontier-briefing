@@ -254,6 +254,21 @@
     '  vec3 c = uCol * (uGlow * dash + head * 2.4);',
     '  gl_FragColor = vec4(c, uFade * (0.82 + 0.18 * dash));', '#include <fog_fragment>', '}'
   ].join('\n');
+  // 照片后面的线不画到照片前面（2027-01-02，环境变量 FD_PHOTO_FRONT，默认开，组装数据写 photofront 时才起作用；没写和改之前逐像素一样）：
+  // 照片按透明物体画、不写深度，线（renderOrder 2）又排在照片（0）后面画，照片背后的航线、上一章时间轴的轨就盖到整屏照片上
+  // （12-31 第 78–85 秒）。让照片写深度会改掉景深那一道，整张图的清晰度跟着变；改线的先后，照片前面那几张玻璃卡里的线也跟着变。
+  // 所以只在线自己的着色器里判断：从镜头看过去，这一点的视线先穿过一张照片（圆角、溶解到哪都按照片自己的算法），就按照片的不透明度
+  // 淡掉。PF_N：同一时刻最多管几张照片；uPM 把镜头坐标换成照片自己的坐标，uPQ 是宽、高、溶解到哪、淡入淡出。
+  var PF = false, PF_N = 4;
+  var FLOW_V_PF = FLOW_V.replace('varying vec2 vUv;', 'varying vec2 vUv; varying vec3 vMV;').replace('gl_Position =', 'vMV = mvPosition.xyz; gl_Position =');
+  var FLOW_F_PF = FLOW_F.replace('varying vec2 vUv;', ['varying vec2 vUv; varying vec3 vMV; uniform mat4 uPM[' + PF_N + ']; uniform vec4 uPQ[' + PF_N + '];', NOISE,
+    'float pfHide(mat4 m, vec4 q){ if (q.w < 0.004 || q.z < 0.001) return 0.0; vec3 c = m[3].xyz, f = (m * vec4(vMV, 1.0)).xyz;',
+    '  if (c.z < 0.0 || f.z > -0.02) return 0.0;',                                       // 镜头在照片背面、或线在照片前面：不管
+    '  vec2 p = mix(c.xy, f.xy, c.z / (c.z - f.z)), b = q.xy * 0.5, e = abs(p) - b + 0.45; float d = length(max(e, 0.0)) + min(max(e.x, e.y), 0.0) - 0.45;',
+    '  if (d > 0.0) return 0.0; vec2 uv = p / q.xy + 0.5; float n = fbm(uv * vec2(3.2, 1.8) + 3.1) * 0.85 + uv.x * 0.15;',
+    '  return (1.0 - smoothstep(q.z - 0.025, q.z + 0.025, n)) * q.w; }'].join('\n'))
+    .replace('gl_FragColor = vec4(c, uFade * (0.82 + 0.18 * dash));',
+      'float keep = 1.0; for (int i = 0; i < ' + PF_N + '; i++) keep *= 1.0 - pfHide(uPM[i], uPQ[i]); gl_FragColor = vec4(c, uFade * (0.82 + 0.18 * dash) * keep);');
   // 地面：点阵地图、每片下面的光斑；左右两半各一块（地图对折时分开）
   var GROUND_V = ['varying vec3 vW; varying vec3 vL;', '#include <fog_pars_vertex>',
     'void main(){ vL = position; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;', '#include <fog_vertex>', '}'].join('\n');
@@ -586,10 +601,26 @@
   };
   W.flowMat = function (col, o) {
     o = o || {};
-    return new THREE.ShaderMaterial({
+    var m = new THREE.ShaderMaterial({
       uniforms: this.fogU({ uCol: { value: col.clone() }, uReveal: { value: o.reveal != null ? o.reveal : 0 }, uFrom: { value: 0 }, uFade: { value: 1 }, uDash: { value: o.dash || 0 },
         uFlow: { value: 0 }, uGlow: { value: o.glow || 1.6 }, uHead: { value: o.head != null ? o.head : 1 } }),
-      vertexShader: FLOW_V, fragmentShader: FLOW_F, transparent: true, depthWrite: false, fog: true
+      vertexShader: PF ? FLOW_V_PF : FLOW_V, fragmentShader: PF ? FLOW_F_PF : FLOW_F, transparent: true, depthWrite: false, fog: true
+    });
+    if (PF) { var q = this.photoOcc(); m.uniforms.uPM = { value: q.m }; m.uniforms.uPQ = { value: q.q }; }      // 所有的线共用一份（每帧在 photoFront 里更新）
+    return m;
+  };
+  W.photoOcc = function () {
+    if (!this._occ) { this._occ = { m: [], q: [] }; for (var i = 0; i < PF_N; i++) { this._occ.m.push(new THREE.Matrix4()); this._occ.q.push(new THREE.Vector4()); } }
+    return this._occ;
+  };
+  // 每一帧：这一刻看得见的照片，位置和显影进度交给线的着色器
+  W.photoFront = function () {
+    var o = this.photoOcc(), cam = this.camera, n = 0;
+    o.q.forEach(function (q) { q.set(1, 1, 0, 0); });
+    this.photos.forEach(function (p) {
+      var u = p.material.uniforms; if (n >= PF_N || !u.uReady.value || u.uReveal.value <= 0.001 || u.uFade.value <= 0.004) return;
+      p.updateWorldMatrix(true, false);
+      o.m[n].copy(p.matrixWorld).invert().multiply(cam.matrixWorld); o.q[n].set(p.userData.w, p.userData.h, u.uReveal.value, u.uFade.value); n++;
     });
   };
   W.coreMat = function (col, k) {
@@ -2169,7 +2200,7 @@
       var lit = (geo && geo.lit) || [], rg = S2(b.region, L) || '';
       // 点亮的州名写在轮廓下面一行；大字里已经写了这几个州就不重复
       var sn = lit.map(function (s0) { return tx(s0.n, L); }).filter(function (x) { return x && rg.indexOf(x) < 0; }).join(L === 'en' ? ', ' : '、');
-      var html = '<div class="v3tally' + (map ? '' : ' nomap') + '">' + (b.head ? '<div class="hd">' + esc(S2(b.head, L)) + '</div>' : '') +
+      var html = '<div class="v3tally' + (map ? (this.P.v.tallybelow ? ' below' : '') : ' nomap') + '">' + (b.head ? '<div class="hd">' + esc(S2(b.head, L)) + '</div>' : '') +
         '<div class="bd2"><div class="mp">' + map + (rg ? '<div class="rg' + (rg.replace(/\s/g, '').length > (L === 'en' ? 14 : 7) ? ' long' : '') + '" data-p="rg">' + emph(rg) + '</div>' : '') +
         (sn ? '<div class="sn" data-p="sn">' + esc(sn) + '</div>' : '') + '</div>' +
         '<div class="gw"><div class="cl" data-p="cl">' + emph(S2((b.count || {}).label, L), true) + '</div>' +
@@ -3198,6 +3229,7 @@
     });
     // 标志小签轻轻浮动（按时间算；减少动态效果时不动）
     (this.floaters || []).forEach(function (lb) { if (lb.a > 0.003) lb.at.y = lb.bob.y + (P.rm ? 0 : Math.sin(t * 1.15 + lb.bob.ph) * lb.bob.amp); });
+    if (PF) this.photoFront();                   // 01-02：照片后面的线不画到照片前面（见 PF）
     this.updateLabels();
     if (this.tlPops) this.tlPopFrame();          // 结合式：时间轴日子上弹出的截图（分镜没写 ticks[].shot 时没有这一步）
   };
@@ -3249,6 +3281,7 @@
     CS = !!this.v.cardsync;              // 11-21：卡片数值跟着旁白出（见 OVP_Z 上面 CS 的说明）
     CC = !!this.v.cardcue;               // 12-08：对比卡的数在收卡前出齐（见 CC 的说明）
     LG = !!this.v.layoutguard;           // 11-22：画面防叠压（见文件头 LG）
+    PF = !!this.v.photofront;            // 01-02：照片后面的线不画到照片前面（见 PF 的说明）
     PL = !!this.v.photolead;             // 01-02：章首大图跟上旁白（见 PL 的说明）
     LX = !!this.v.lineexit;              // 12-26：换章收线（见文件头 LX）
     this.duration = +this.v.duration || 1;

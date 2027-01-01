@@ -300,6 +300,18 @@ def photo_lead_on():
     return str(os.environ.get("FD_PHOTO_LEAD") or "on").strip().lower() not in _OFF
 
 
+# 同日加（12-31 第 78–85 秒：地图航线和上一章时间轴的红线压在整屏照片上）：照片后面的线不画到照片前面。做法同上，
+# 环境变量 FD_PHOTO_FRONT，默认开；开着时数据多写 photofront: true（video3.js 的 PF）。
+def photo_front_on():
+    return str(os.environ.get("FD_PHOTO_FRONT") or "on").strip().lower() not in _OFF
+
+
+# 同日加，尝试版，默认关，等用户看过并排图再定：计数模板（tally）的大字（"5 个州"）从地图中间挪到地图下面（12-31 第 32–37 秒，
+# 大字压在州界和点亮的州上看不清）。FD_TALLY_BELOW=on 才写 tallybelow: true，别的画面不受影响。
+def tally_below_on():
+    return str(os.environ.get("FD_TALLY_BELOW") or "off").strip().lower() in _ON
+
+
 # 11-22 加（画面两处叠压：分岔对照同侧小卡、压图对比卡超高）：画面防叠压。做法同上面几个，默认关；
 # pipeline/orchestrator/common.py 的 layout_guard_switch 是同一套规则，两边要一起改。
 # 开着时组装数据只多写 layoutguard: true（video3_build），播放器 site/v3/video3.js 的 LG 读它；关着不写，视频和加开关以前逐像素一样。
