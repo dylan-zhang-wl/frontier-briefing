@@ -65,7 +65,7 @@
     Intelligence，发布了……""网络安全这一项，按 OpenAI 自己的框架，GPT-6 Cyber 从……"）；只夹一个"的"的（"OpenAI 的 CEO
     Sam Altman"，往期没出事）和英文开头、后面跟着一长段中文的（"Anthropic 第三季度营收……""MIT 的研究者让……"）
     只记"配音单位英文开头"弱提醒，总调度不摘。只提醒、不自动改、不影响退出码（不能让 05:00 的自动运行停住）。
-    配音单位怎么切和配音程序一致：单人稿按 tts.plan_chunks（一章一块，超过 120 秒才切），对谈稿按轮（同一人连着说的几行并成一轮），
+    配音单位怎么切和配音程序一致：单人稿按 tts.plan_script（一章一块，超过 120 秒、或换语气的地方才切），对谈稿按轮（同一人连着说的几行并成一轮），
     视频旁白一章一个（video3_storyboard.check_relations 调 voice_opening_rows 查分镜里的 narration，进第 7 步分镜检查的提醒）。
   · 6 的补充：播客稿里"数字＋单位缩写"（501B、1.5T，整数三位以上或带小数）算"要改"、能自动改成"五千零一十亿参数"
     "一点五万亿"（11-06 播客把 501B、816B 念成了 51B、81B）；65B、27B 这类一两位的不改。规则在 spoken_numbers.abbr_to_hanzi；
@@ -448,7 +448,7 @@ def opening_problem(text):
 def voice_units(text):
     """这份口播稿一次一次发给配音模型的单位：[(行号, 在哪, 字)]。和配音程序切法一致：
     对谈稿（行首"甲：""乙："）按轮，同一章里同一个人连着说的几行并成一轮（dialog_tts.parse_dialog 的切法）；
-    单人稿按 tts.plan_chunks（一章一块，估计超过 120 秒才切成几块）；tts 读不进来时退回"每章第一段"。"""
+    单人稿按 tts.plan_script（一章一块，估计超过 120 秒才切成几块；语气表里按每条新闻写了语气的，换语气的地方也切）；tts 读不进来时退回"每章第一段"。"""
     if is_dialog(text):
         out = []
         for ln, chap, spk, body in dialog_turns(text):
@@ -460,7 +460,8 @@ def voice_units(text):
     plain = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
     try:
         import tts                      # pipeline/tts.py：和配音同一个切块函数
-        chunks = [(c.get("chapter_title") or "", c["text"]) for c in tts.plan_chunks(tts.parse_script(text))]
+        chunks = [(c.get("chapter_title") or "", c["text"])
+                  for c in tts.plan_script(tts.parse_script(text), tts.style_map_from_text(text))[1]]
     except Exception:  # noqa: BLE001
         chunks, chap, first = [], "", True
         for ln in plain.split("\n"):
@@ -477,6 +478,20 @@ def voice_units(text):
         pos = plain.find(head) if head else -1
         out.append((line_of(text, pos) if pos >= 0 else 0, chap or "开头", body))
     return out
+
+
+def tone_key_notes(text):
+    """单人稿语气表里"章名｜段首几个字"的键，哪些对不上、太短要并（tts.tone_sections 的提醒）。改稿时动了段首，键就对不上了，
+    配音时会用本章的词：在这里先说一声，来得及改。对谈稿不管；tts 读不进来就算了。"""
+    if is_dialog(text):
+        return []
+    try:
+        import tts
+        notes = tts.plan_script(tts.parse_script(text), tts.style_map_from_text(text))[2]
+    except Exception:  # noqa: BLE001
+        return []
+    m = re.search(r"<!--\s*语气", text)
+    return [{"行": line_of(text, m.start()) if m else 0, "种类": "语气表的键", "原文": "", "说明": n, "上下文": ""} for n in notes]
 
 
 def voice_opening_rows(units, what="块"):
@@ -578,6 +593,7 @@ def check(text, entries, extra, suffix, first_zh=False, spoken=False):
             notes += voice_opening_rows(voice_units(text), "轮" if is_dialog(text) else "块")
         except Exception as e:  # noqa: BLE001  只是提醒，出错不能拦住检查
             notes.append({"行": 0, "种类": "配音单位开头", "原文": "", "说明": "没查成（%s）" % e, "上下文": ""})
+        notes += tone_key_notes(text)        # 9. 语气表的键和段首对不对得上（2027-01-02 加，只提醒）
 
     # 表里还没有的英文名：认过的地方涂掉，剩下的英文词逐个看
     rest = "".join(" " if t else c for c, t in zip(body, taken))

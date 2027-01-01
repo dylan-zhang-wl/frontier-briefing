@@ -26,6 +26,7 @@
     # 按章节换语气：--style-map 给一个 JSON，{"章名": "风格说明", …}（以 _ 开头的键不读）；
     #   也可以直接给稿子本身，读稿末 <!-- 语气 {…} --> 注释里的风格表（写稿指令要求模型这样附上）。
     #   表里有的章用表里的风格，没有的章用 --style（都没有就不给风格）；不传 --style-map 时行为同前。
+    #   小米单人播客（2027-01-02 加）：键还可以写"章名｜段首几个字"，从那一段起换语气（tone_sections）。
     #   Gemini 放 speechMetadata.style，MiMo 放 user 消息（可以写成导演模式的"角色/场景/指导"）
     $PY pipeline/tts.py 稿.md --engine gemini --voice voice_… --style-map 稿_语气.json --out …
     # 要混音（pipeline/podcast_mix.py）时加 --chapter-wavs：另存每章人声 WAV（默认放缓存目录），
@@ -159,6 +160,13 @@ CHUNK_MAX = 120             # 秒。一章估计超过这个长度才切成几�
 # 个别模型单次念不了那么长：MiMo 声音设计 2026-10-31 实测每次最多约 60 秒（两次都停在 59.8 秒，
 # 前后还跳掉大段），所以按 45 秒估计值切
 CHUNK_MAX_BY_MODEL = {"mimo-v2.5-tts-voicedesign": 45}
+# 按每条新闻定语气（2027-01-02 加，开关"按每条新闻定语气"，环境变量 FD_STORY_TONE 优先，没写按关）：见 tone_sections
+STORY_KEY, STORY_ENV = "按每条新闻定语气", "FD_STORY_TONE"
+STORY_MIN_S = 10            # 秒。一节估计不到这么长就不单独录，并进前一节。2027-01-01 用小米录了 72 条（3 种语气、5 到 33 秒，每样 4 遍）：
+                            # 估计 10 秒以下的 24 条平均偏高 1.5 个半音，10 条过不了音高线，还有 1 条拖长、3 条短到音色判不了；
+                            # 10 秒以上的 48 条平均只高 0.35，12 条过不了线（24 秒以上的 12 条里 1 条），重录能挑出过线的
+STORY_GAP = 0.3             # 秒。换语气的地方比普通块间多停这么久：块间实际静音约 0.63 秒，比一般段落（停顿分层以后约 0.87 秒）还短，
+                            # 换一条新闻反而显得赶；加上后约 0.93 秒
 SYLLABLES_PER_SEC = 4.1     # 估时长用的语速（音节/秒）。2026-10-31 测试稿实测：Gemini 新造女声 4.2、MiMo 冰糖 4.0
 RETAKES = 1                 # 对稿不过时重录几次
 CACHE_DAYS = 14             # 分块原始音频缓存保留几天（按最后一次用到的时间算；约 35 MB / 12 分钟一集）
@@ -299,6 +307,93 @@ def plan_chunks(chapters, max_s=CHUNK_MAX):
                            "text": text, "chars": len(re.findall(HAN, text)),
                            "est_seconds": round(est_seconds(text), 1)})
     return chunks
+
+
+def _bare(s):
+    """比段首用：只留汉字、字母、数字，英文小写（标点、书名号、空格都不计较）。"""
+    return re.sub(r"[\W_]+", "", s or "").lower()
+
+
+def _sub_key(key, titles):
+    """语气表的键是不是"章名｜段首几个字"：返回 (章名或 None, 段首)；不带竖线、或整个就是章名的返回 None。"""
+    if key in titles or not re.search(r"[｜|]", key):
+        return None
+    for t in titles:
+        m = re.match(re.escape(t) + r"\s*[｜|](.*)$", key, flags=re.S) if t else None
+        if m:
+            return t, m.group(1)
+    return None, re.split(r"[｜|]", key, maxsplit=1)[1]
+
+
+def tone_sections(chapters, style_map, engine="mimo"):
+    """一章里可以有几种语气（2027-01-02 加）：稿末语气表的键除了章名，还可以写"章名｜段首几个字"，从那一段起换语气，到下一个写了的段、
+    或者本章结束为止。返回 (各节, 提醒)：一节＝{"chapter": 第几章, "title", "paras", "词": 语气表里的值或 None, "键": 来自哪个键或 None}。
+    没有这种键时一章就是一节。对不上任何一段的、太短的（STORY_MIN_S）只提醒，用本章的（前一节的）词，不停机。
+    只给小米的单人播客用：谷歌每块都要花钱、多切多花，照旧一章一种；开关关着也照旧。"""
+    style_map = style_map or {}
+    titles = {c["title"] for c in chapters if c["title"]}
+    subs = [(k, *s) for k in style_map if (s := _sub_key(k, titles))]
+    notes, marks = [], {}                    # marks：(第几章, 第几段) → 键
+    if subs and not Q._switch(STORY_KEY, STORY_ENV)[0]:
+        subs = []
+    if subs and engine != "mimo":
+        notes.append("语气表里按每条新闻写的语气只给小米用，谷歌这条路照本章的词：" + "、".join(k for k, _, _ in subs))
+        subs = []
+    for key, title, head in subs:
+        if title is None:
+            notes.append(f"语气表的「{key}」：稿子里没有这一章，不起作用")
+            continue
+        head = _bare(head)
+        hit = [(ci, pi) for ci, c in enumerate(chapters) if c["title"] == title
+               for pi, p in enumerate(c["paras"]) if head and _bare(p).startswith(head)]
+        if not hit:
+            notes.append(f"语气表的「{key}」：「{title}」里没有这样开头的段落，用本章的词")
+            continue
+        if len(hit) > 1:
+            notes.append(f"语气表的「{key}」：这样开头的不止一段，用在第一段上")
+        marks[hit[0]] = key
+    out = []
+    for ci, c in enumerate(chapters):
+        own = c["title"] if c["title"] in style_map else None
+        secs = []
+        for pi, p in enumerate(c["paras"]):
+            key = marks.get((ci, pi), own if pi == 0 else None)
+            if pi == 0 or key:
+                secs.append({"chapter": ci, "title": c["title"], "paras": [], "词": style_map.get(key) if key else None, "键": key})
+            secs[-1]["paras"].append(p)
+        i = 0
+        while len(secs) > 1 and i < len(secs):          # 太短的并进前一节（本章第一节太短就并进后一节）；前后同一个词的不用切
+            s, back = secs[i], secs[i - 1] if i else None
+            same = back is not None and _norm_word(s["词"]) == _norm_word(back["词"])
+            short = sum(est_seconds(p) for p in s["paras"]) < STORY_MIN_S
+            if not (same or short):
+                i += 1
+                continue
+            if short and not same:
+                notes.append(f"「{s['键'] or s['title']}」那一节估计不到 {STORY_MIN_S} 秒，太短会飘，跟着{'前' if i else '后'}一节的语气念")
+            if i:
+                back["paras"] += s["paras"]
+            else:
+                secs[1]["paras"] = s["paras"] + secs[1]["paras"]
+            del secs[i]
+        out += secs
+    return out, notes
+
+
+def plan_script(chapters, style_map=None, model=None, engine="mimo"):
+    """配音实际怎么切块：先按语气分节（tone_sections），每节再像一章那样切（plan_chunks）。返回 (各节, 各块, 提醒)。
+    块里的 chapter 仍是第几章，section 是第几节；一章里后面几节的第一块带"多停"（比普通块间多停几秒）。
+    要知道"配音一次一次念的是哪些字"的都走这里：make_episode、--plan、estimate_script、lexicon_check.voice_units。"""
+    sections, notes = tone_sections(chapters, style_map, engine)
+    chunks = plan_chunks(sections, CHUNK_MAX_BY_MODEL.get(model, CHUNK_MAX))
+    last = None
+    for ch in chunks:
+        ch["section"] = ch["chapter"]
+        ch["chapter"] = sections[ch["section"]]["chapter"]
+        if last and ch["section"] != last["section"] and ch["chapter"] == last["chapter"]:
+            ch["多停"] = STORY_GAP
+        last = ch
+    return sections, chunks, notes
 
 
 # ---------------------------------------------------------------- 配置与缓存
@@ -677,8 +772,8 @@ def loudnorm_two_pass(src, dst):
             "方式": r.get("normalization_type")}
 
 
-def concat_wavs(paths, dst, gap=GAP_SECONDS):
-    """按顺序拼接（全是 24 kHz 单声道 16 位），块之间插 gap 秒静音。返回每块的开始秒数与时长。"""
+def concat_wavs(paths, dst, gap=GAP_SECONDS, more=None):
+    """按顺序拼接（全是 24 kHz 单声道 16 位），块之间插 gap 秒静音（more[i]：第 i 块前面再多几秒）。返回每块的开始秒数与时长。"""
     marks, pos = [], 0
     with wave.open(str(dst), "wb") as out:
         out.setnchannels(1)
@@ -693,6 +788,9 @@ def concat_wavs(paths, dst, gap=GAP_SECONDS):
             if i:
                 out.writeframes(silence)
                 pos += len(silence) // 2
+                extra = b"\x00\x00" * int(round((more[i] if more else 0) * 24000))
+                out.writeframes(extra)
+                pos += len(extra) // 2
             marks.append({"start": round(pos / 24000, 2), "seconds": round(len(data) / 2 / 24000, 2)})
             out.writeframes(data)
             pos += len(data) // 2
@@ -904,12 +1002,13 @@ def day_rules_path(day):
 
 def estimate_episode(chapters, chunks, rate_of, package="v3", overrides=None, gap=GAP_SECONDS):
     """配音前估成片时长：每块字数（和对稿同一种数法）÷ rate_of(块)（这个声音的参考语速 × 色板语速系数，参考语速本身
-    含句间停顿）→ 每章＝各块之和＋块间 gap 秒 → podcast_mix.package_seconds 按声音包排（片头、转场、章间、片尾）。
+    含句间停顿）→ 每章＝各块之和＋块间 gap 秒（换语气的地方再加"多停"）→ podcast_mix.package_seconds 按声音包排（片头、转场、章间、片尾）。
     返回 {"人声秒数", "成片秒数", "各章秒数"}。package=None 时成片＝人声（不加声音包）。"""
-    per = {}
+    per, more = {}, {}
     for ch in chunks:
         per.setdefault(ch["chapter"], []).append(len(Q.tokens(spoken(ch["text"]))) / rate_of(ch))
-    chap = [(chapters[ci]["title"] or "全文", sum(v) + gap * (len(v) - 1)) for ci, v in sorted(per.items())]
+        more[ch["chapter"]] = more.get(ch["chapter"], 0) + ch.get("多停", 0)
+    chap = [(chapters[ci]["title"] or "全文", sum(v) + gap * (len(v) - 1) + more[ci]) for ci, v in sorted(per.items())]
     voice = sum(x for _, x in chap) + gap * (len(chap) - 1)
     if package:
         import podcast_mix as M
@@ -934,6 +1033,7 @@ def style_map_from_text(text):
 def estimate_script(text, cfg=None, package="v3", palette=True):
     """单人稿（日常、周六）配音前估成片时长——和 make_episode(duration=…) 配音前那一步同一套：Shirley（主声音）的参考语速
     × 每章情绪词的语速系数（稿末语气表），每块字数相除，加块间停顿，再按声音包排。script_check.py 也用它判稿子长短。
+    语气表按每条新闻写了的（tone_sections），切块、语速系数都按细分后的算：从 2027-01-01 起这份稿是小米念。
     返回 estimate_episode 的结果，另加"参考语速"。"""
     chapters = parse_script(text)
     if not chapters:
@@ -941,14 +1041,14 @@ def estimate_script(text, cfg=None, package="v3", palette=True):
     if cfg is None:
         main = load_profile().get("主声音") or {}
         cfg = VoiceConfig("gemini", main.get("模型") or "flash", main.get("声音ID"))
-    chunks = plan_chunks(chapters, CHUNK_MAX_BY_MODEL.get(cfg.model, CHUNK_MAX))
     style_map = style_map_from_text(text)
+    sections, chunks, _ = plan_script(chapters, style_map, cfg.model)
     host = host_of(cfg) if palette else None
-    styles = {ci: compose_style(host, style_map.get(c["title"]), c["title"]) for ci, c in enumerate(chapters)} if host else {}
+    styles = {si: compose_style(host, s["词"], s["title"]) for si, s in enumerate(sections)} if host else {}
     first = cfg.with_style(styles[0][0]) if host else cfg.with_style(style_map.get(chapters[0]["title"], cfg.style))
     rref = Q.reference_for(first, raised=True if host else None) or {}
     rate = rref.get("语速") or SYLLABLES_PER_SEC
-    est = estimate_episode(chapters, chunks, lambda ch: rate * (styles[ch["chapter"]][1].get("语速系数", 1.0) if host else 1.0),
+    est = estimate_episode(chapters, chunks, lambda ch: rate * (styles[ch["section"]][1].get("语速系数", 1.0) if host else 1.0),
                            package)
     return dict(est, 参考语速=rref.get("语速"))
 
@@ -1698,12 +1798,13 @@ def _gate_summary(rows, gate):
 
 
 def _finish(chapters, chunks, finals, qc_rows, calls, cfg, out_dir, run, title, qc, bitrate, keep_work, log,
-            style_map, chapter_wavs, chapter_of=None, extra_overall=None, extra_conf=None):
+            style_map, chapter_wavs, chapter_of=None, extra_overall=None, extra_conf=None, more=None):
     """后半段（make_episode 和 make_episode_whole 共用）：拼整集、另存每章人声、转 MP3 补增益、写 chapters/qc/usage。
-    finals[i] 是第 i 块统一响度后的 WAV，qc_rows[i] 是它的记录；chapter_of[i] 是第 i 块属于第几章（默认看 chunks）。"""
+    finals[i] 是第 i 块统一响度后的 WAV，qc_rows[i] 是它的记录；chapter_of[i] 是第 i 块属于第几章（默认看 chunks）；
+    more[i] 是第 i 块前面比普通块间多停几秒（换语气的地方）。"""
     chapter_of = chapter_of or [c["chapter"] for c in chunks]
     episode_wav = run / "episode.wav"
-    marks, total = concat_wavs(finals, episode_wav)
+    marks, total = concat_wavs(finals, episode_wav, more=more)
     chapter_files = []
     if chapter_wavs:                # 每章人声单独存一份，给 podcast_mix.py 混音
         cdir = (CACHE / "chapters" / _safe_name(out_dir.name)) if chapter_wavs == "auto" else Path(chapter_wavs)
@@ -1715,7 +1816,7 @@ def _finish(chapters, chunks, finals, qc_rows, calls, cfg, out_dir, run, title, 
             if not parts:
                 continue
             dst = cdir / f"{len(chapter_files) + 1:02d}_{_safe_name(chap['title'] or '全文')}.wav"
-            _, secs = concat_wavs(parts, dst)
+            _, secs = concat_wavs(parts, dst, more=more and [m for m, c in zip(more, chapter_of) if c == ci])
             chapter_files.append({"章": chap["title"] or "全文", "文件": str(dst), "秒数": round(secs, 2)})
         log(f"  每章人声另存到 {cdir}（{len(chapter_files)} 个文件）")
     # 实测转 MP3 后整体响度会掉 0.4–0.5 LU（与码率、采样率无关），loudnorm 压峰值时也常差零点几。
@@ -1833,7 +1934,8 @@ def _pause_tiers(kept, chapters, chunks, finals, qc_rows, duration, run, level, 
             per = {}
             for i, ch in enumerate(chunks):
                 per.setdefault(ch["chapter"], []).append(secs[i] + sum(d for z, d in zip(places, add) if z[0] == i))
-            return M.package_seconds([(chapters[c]["title"] or "全文", sum(v) + GAP_SECONDS * (len(v) - 1)) for c, v in sorted(per.items())],
+            return M.package_seconds([(chapters[c]["title"] or "全文", sum(v) + GAP_SECONDS * (len(v) - 1)
+                                       + sum(ch.get("多停", 0) for ch in chunks if ch["chapter"] == c)) for c, v in sorted(per.items())],
                                      duration.get("声音包", "v3"))
         limit = duration["区间分钟"][1] * 60 - PT.SPARE_S
         share, cut = PT.trim(pairs, [PT.room(a, b, kept[i][1] or 1.0) for i, _, _, a, b in places]) if commas else (None, None)
@@ -1936,25 +2038,34 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
     chapters = parse_script(text)
     if not chapters:
         raise ValueError("稿子里没有可念的正文")
-    chunks = plan_chunks(chapters, CHUNK_MAX_BY_MODEL.get(cfg.model, CHUNK_MAX))
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     ledger = ledger or Ledger()
     style_map = {k: v for k, v in (style_map or {}).items() if not k.startswith("_")}
+    sections, chunks, tone_notes = plan_script(chapters, style_map, cfg.model, cfg.engine)
+    for x in tone_notes:
+        log(f"  注意：{x}")
+    titles = {c["title"] for c in chapters}
+    fine = [k for k in style_map if _sub_key(k, titles)] if Q._switch(STORY_KEY, STORY_ENV)[0] else []      # 按每条新闻写的键
+    if fine and cfg.engine != "mimo":
+        style_map, fine = {k: v for k, v in style_map.items() if k not in fine}, []
     if style_map:
-        missing = [k for k in style_map if k not in {c["title"] for c in chapters}]
+        missing = [k for k in style_map if k not in titles and k not in fine]
         if missing:
             log(f"  注意：风格表里这些章名在稿子里找不到，不起作用：{missing}")
     host = host_of(cfg, mimo=True) if palette else None
     mimo_ctx = "单人" if (host and cfg.engine == "mimo") else None      # Shirley 的 MiMo 复刻备用：按色板用中文指导
     if palette and not host:
         log("  情绪色板：这个声音不是 Shirley／Dylan（Gemini 或它们的 MiMo 复刻），色板不管它，照原来的语气用")
-    styles = {}                       # 第几章 → (语气, 记录)：开了色板时按章拼好
+    styles = {}                       # 第几节 → (语气, 记录)：开了色板时按节拼好（没按每条新闻写语气时，一章就是一节）
+    name = {si: s["键"] if s["键"] in fine else s["title"] for si, s in enumerate(sections)}
     if host:
-        for ci, c in enumerate(chapters):
-            styles[ci] = compose_style(host, style_map.get(c["title"]), c["title"], mimo=mimo_ctx)
-        swapped = {chapters[ci]["title"]: r["说明"] for ci, (_, r) in styles.items() if r.get("说明")}
-        log(f"  情绪色板（{host}）：" + "；".join(f"{chapters[ci]['title']}＝{r['情绪词']}" for ci, (_, r) in styles.items())
+        for si, s in enumerate(sections):
+            styles[si] = compose_style(host, s["词"], s["title"], mimo=mimo_ctx)
+            if fine:
+                styles[si][1]["键"] = s["键"] or "（语气表里没写）"
+        swapped = {name[si]: r["说明"] for si, (_, r) in styles.items() if r.get("说明")}
+        log(f"  情绪色板（{host}）：" + "；".join(f"{name[si]}＝{r['情绪词']}" for si, (_, r) in styles.items())
             + (f"；换成默认词的章：{swapped}" if swapped else ""))
     run_id = [cfg.ident(), text] + ([style_map] if style_map else []) + (
         [{"第十轮": [palette, level, tempo]}] if (palette or level or tempo) else [])
@@ -1980,11 +2091,12 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
 
     def chunk_cfg(ch):
         if host:
-            return cfg.with_style(styles[ch["chapter"]][0])
-        return cfg.with_style(style_map.get(ch["chapter_title"], cfg.style)) if style_map else cfg
+            return cfg.with_style(styles[ch["section"]][0])
+        word = sections[ch["section"]]["词"]
+        return cfg.with_style(cfg.style if word is None else word) if style_map else cfg
 
     def rate_coef(ch):
-        return styles[ch["chapter"]][1].get("语速系数", 1.0) if host else 1.0
+        return styles[ch["section"]][1].get("语速系数", 1.0) if host else 1.0
 
     bt = backup_tempo_for(cfg) if backup_tempo else None
     if bt:
@@ -2058,7 +2170,7 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
                         **Q.listen_fields(best["qc"]),
                         "去掉首尾静音秒数": round(trimmed, 2), "响度": ln,
                         **({"风格": ccfg.style} if (style_map or host) else {}),
-                        **({"语气": styles[ch["chapter"]][1]} if host else {}),
+                        **({"语气": styles[ch["section"]][1]} if host else {}),
                         **_gate_fields(best, info, ref),
                         **({"语速微调": dict(rd, 为语速再录=(info or {}).get("为语速再录", 0), 用了变速=f or 1.0)}
                            if rate_target else {}),
@@ -2071,8 +2183,9 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
     extra = _timbre_finish(chk, chapters, [c["chapter"] for c in chunks], qc_rows, log)
     news = {}
     if host:
-        news["情绪色板"] = {"主播": host, "各章": {chapters[ci]["title"]: r for ci, (_, r) in styles.items()},
-                        "换成默认词的章": [chapters[ci]["title"] for ci, (_, r) in styles.items() if r.get("说明")]}
+        news["情绪色板"] = {"主播": host, "各章": {name[si]: r for si, (_, r) in styles.items()},
+                        "换成默认词的章": [name[si] for si, (_, r) in styles.items() if r.get("说明")],
+                        **({"提醒": tone_notes} if tone_notes else {})}
     if level:
         lvs = [r["句子级找平"] for r in qc_rows if r.get("句子级找平")]
         news["句子级找平"] = {"设置": level_settings(), "调了几句": sum(x.get("调了几句", 0) for x in lvs),
@@ -2091,12 +2204,13 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
     if news:
         extra = dict(extra or {}, **news)
     res = _finish(chapters, chunks, finals, qc_rows, taker.calls, cfg, out_dir, run, title, qc, bitrate, keep_work,
-                  log, style_map, chapter_wavs, extra_overall=extra)
+                  log, style_map, chapter_wavs, extra_overall=extra, more=[c.get("多停", 0) for c in chunks])
     if duration:                       # 配完按实际每章秒数再算一遍成片时长（podcast_mix 的排法），写回 qc.json
-        secs = {}
-        for r in res["qc"]:
+        secs, more = {}, {}
+        for r, ch in zip(res["qc"], chunks):
             secs.setdefault(r["章"] or "全文", []).append(r["秒数"])
-        chap = [(k, sum(v) + GAP_SECONDS * (len(v) - 1)) for k, v in secs.items()]
+            more[r["章"] or "全文"] = more.get(r["章"] or "全文", 0) + ch.get("多停", 0)
+        chap = [(k, sum(v) + GAP_SECONDS * (len(v) - 1) + more[k]) for k, v in secs.items()]
         import podcast_mix as M
         total = M.package_seconds(chap, duration.get("声音包", "v3"))
         dur_rec["配完按实际"] = check_duration(total, duration.get("区间分钟"), "配完按实际", log)
@@ -2342,10 +2456,15 @@ def main(argv=None):
         model = a.model
         if a.engine == "mimo" and not model:
             model = E.MIMO_DESIGN if (a.design or a.design_file) else None
-        chunks = plan_chunks(chapters, CHUNK_MAX_BY_MODEL.get(model, CHUNK_MAX))
+        sections, chunks, notes = plan_script(chapters, load_style_map(a.style_map) if a.style_map else style_map_from_text(text),
+                                              model, a.engine or "mimo")
+        for x in notes:
+            print("注意：" + x)
         for c in chunks:
+            s = sections[c["section"]]
             print(f"块{c['index'] + 1}【{c['chapter_title'] or '正文'}】{c['chars']} 字，估计 "
-                  f"{c['est_seconds']:.0f} 秒：{c['text'][:30]}…")
+                  f"{c['est_seconds']:.0f} 秒：{c['text'][:30]}…"
+                  + (f"  语气 {s['词']}（{s['键']}）" if len(sections) > len(chapters) else ""))
         print(f"共 {len(chapters)} 章 {len(chunks)} 块，估计 {sum(c['est_seconds'] for c in chunks) / 60:.1f} 分钟")
         return 0
     if not a.engine or not a.out:

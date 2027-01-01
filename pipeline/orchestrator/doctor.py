@@ -300,6 +300,8 @@ class Doctor:
         ton, twhy = PT.switch()                # 2027-01-02 加：小米停顿分层（没写按关）
         self.add(OK, "小米停顿分层（开关）", "%s（%s）%s" % (ton or "关", twhy, "：小米配的播客，句末、段落的停顿放长一点（快到时长上限就少放）%s" % (
             "，逗号收短一点" if ton == PT.COMMAS else "") if ton else "：停顿照原样"))
+        son, swhy = Q._switch("按每条新闻定语气", "FD_STORY_TONE")      # 2027-01-02 加（没写按关）：认键的程序是 tts.tone_sections
+        self.add(OK, "按每条新闻定语气（开关）", "%s（%s）%s" % ("开" if son else "关", swhy, "：小米配的单人播客，一章里可以按条换语气" if son else "：一章一种语气"))
 
     def disk(self):
         u = shutil.disk_usage(str(Path.home()))

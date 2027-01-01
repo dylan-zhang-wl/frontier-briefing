@@ -598,9 +598,10 @@ class Check(Step):
             # 弱的（英文开头但后面中文够长）不摘
             opening = ["第 %s 行 配音单位开头：%s —— %s" % (r.get("行"), r.get("原文"), r.get("说明"))
                        for r in lx.get("提醒") or [] if r.get("种类") == "配音单位开头夹心"]
+            tone = [r.get("说明") or "" for r in lx.get("提醒") or [] if r.get("种类") == "语气表的键"]      # 2027-01-02 加
             items.append({"名字": "读音表", "要改": [row(r) for r in lx.get("要改") or []],
                           "软": [row(r) for r in lx.get("要改") or [] if r.get("种类") == "首次补中文"],
-                          "提醒": (["自动改了 %d 处（改前备份在 logs/改前备份/）" % fixed] if fixed else []) + opening[:4],
+                          "提醒": (["自动改了 %d 处（改前备份在 logs/改前备份/）" % fixed] if fixed else []) + opening[:4] + tone[:4],
                           "表里还没有": len(lx.get("表里还没有") or [])})
         # 2 稿子
         rc, out = c.run(self, c.py(HELPERS, "script-check", "--script", pod, "--cards", c.p(CARDS), "--day-type", c.ed["日子"]), "稿子")
