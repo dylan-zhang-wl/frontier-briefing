@@ -1249,8 +1249,10 @@
   }
   function unitFmt(v, unit, en, full) {
     var n = fmtNum(v);
-    if (en && v < 0 && /^\$[BT]$/.test(unit)) return '-' + unitFmt(-v, unit, en, full);
-    if (en) return unit === '$B' ? '$' + n + 'bn' : unit === '$T' ? '$' + n + 'tn' : n + unit;   // v3.2：英文数字统一 bn / tn
+    if (en && /^[$€£¥]/.test(unit)) {   // 货币符号写在数字前面（2027-01-02；原来单位写成 $tn、$M 的登成 3$tn）；v3.2：英文数字统一 bn / tn
+      return v < 0 ? '-' + unitFmt(-v, unit, en, full) : unit.charAt(0) + n + (unit === '$B' ? 'bn' : unit === '$T' ? 'tn' : unit.slice(1));
+    }
+    if (en) return n + unit;
     return full ? n + ' ' + unit : n;
   }
   function optDumbbell(c, el, P) {
@@ -1301,7 +1303,7 @@
   function optBars(c, el, P) {
     var en = lang === 'en' && c.unit_en != null;
     var V = function (x) { return en && isN(x.v_en) ? x.v_en : x.v; };
-    var F = function (v) { var u = en ? c.unit_en : (c.unit_zh != null ? c.unit_zh : (c.unit || '')); return (c.sign || '') + (en ? (c.pre_en || '') : '') + fmtNum(v) + (hasCJK(u) ? ' ' : '') + u; };
+    var F = function (v) { var u = en ? c.unit_en : (c.unit_zh != null ? c.unit_zh : (c.unit || '')); if (en && !c.pre_en && /^[$€£¥]/.test(u)) return (c.sign || '') + unitFmt(v, u, true); return (c.sign || '') + (en ? (c.pre_en || '') : '') + fmtNum(v) + (hasCJK(u) ? ' ' : '') + u; };
     var items = c.items.filter(function (x) { return x && isN(V(x)); }).reverse(), vs = items.map(V), max = Math.max.apply(null, vs), min = Math.min.apply(null, vs);
     // 名字最宽占一半（手机上再长就把横条挤没了），放不下的在词之间断行；行数按每条分到的高度来
     var W = el.offsetWidth || 600, rowH = ((el.offsetHeight || 200) - 8) / Math.max(1, items.length), nl = Math.max(1, Math.floor(rowH / 15)), lim = W * .5;

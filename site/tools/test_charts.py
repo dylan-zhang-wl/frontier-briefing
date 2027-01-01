@@ -191,6 +191,19 @@ class Lab(unittest.TestCase):
         _, texts, _, _ = draw(steps(it("甲", 200, v_en=20), it("乙", 600, v_en=60), unit_zh="亿美元", unit_en="$B"), "en", svg=True)
         self.assertIn("$20bn", texts)
 
+    def test_currency_sign_goes_first_in_english(self):
+        """11-11、11-13、11-29、12-20 的英文图写成 3$tn、230.9$M、26.54$：货币符号要在数字前面，前后对比、横条和阶梯一样。"""
+        for unit, want in (("$tn", "$26.54tn"), ("$M", "$26.54M"), ("$", "$26.54"), ("$B", "$26.54bn"), ("£", "£26.54"), ("%", "26.54%"), ("GB", "26.54GB")):
+            d = {"type": "dumbbell", "rows": [row(pt("from", 3, 3), pt("to", 26.54, 26.54), unit_zh="万亿美元", unit_en=unit, max=30)]}
+            b = {"type": "bars", "unit_zh": "万亿美元", "unit_en": unit, "items": [it("甲", 26.54), it("乙", 3)]}
+            for c in (d, b):
+                texts = draw(c, "en", svg=True)[1]
+                self.assertIn(want, texts, (c["type"], unit))
+        b = {"type": "bars", "unit_zh": "亿美元", "pre_en": "$", "unit_en": "B", "items": [it("甲", 420, v_en=42), it("乙", -30, v_en=-3)]}
+        self.assertIn("$42B", draw(b, "en", svg=True)[1])                    # 另写 pre_en 的照旧
+        self.assertIn("-$3tn", draw({"type": "bars", "unit_zh": "万亿美元", "unit_en": "$tn", "items": [it("甲", -3), it("乙", 4)]}, "en", svg=True)[1])
+        self.assertTrue(any("3 万亿美元" in x for x in draw(d, "zh", svg=True)[1]))
+
     def test_single_and_missing(self):
         self.paint(steps(it("甲", 20)), ["20"], heights=(190, 190))
         self.paint(steps(it("甲", 20), it("乙"), it("丙", 60)), ["20", "60"], heights=(190, 190))
