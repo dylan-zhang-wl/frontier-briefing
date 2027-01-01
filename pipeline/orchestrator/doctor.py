@@ -296,6 +296,9 @@ class Doctor:
             "开" if aon else "关", awhy, ("；环境和两个模型都在" if have else "；没装好（%s、%s），这一期不复核" % (py, models)) if aon else ""),
             "" if (not aon or have) else "照 cloud/asr2_requirements.txt 开头装 ~/.venvs/fd-asr2，模型下进 ~/.cache/fd-asr2（见 .github/workflows/frontier-daily.yml"
                                          "“装第二个听写模型”）；或把 fd_开关.json 的“对稿第二个听写模型”改成“关”")
+        import pause_tiers as PT               # noqa: E402
+        ton, twhy = PT.switch()                # 2027-01-02 加：小米停顿分层（默认关）
+        self.add(OK, "小米停顿分层（开关）", "%s（%s）%s" % ("开" if ton else "关", twhy, "：小米配的单人播客、视频旁白按标点调停顿" if ton else "：停顿照原样"))
 
     def disk(self):
         u = shutil.disk_usage(str(Path.home()))

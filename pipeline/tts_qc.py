@@ -2346,13 +2346,9 @@ def transcribe_words(wav_path, work_dir, prompt=""):
             for seg in d.get("segments", []) for w in seg.get("words", []) if w["word"].strip()]
 
 
-def chapter_cuts(texts, words, x, sr=SR, quiet_db=-45.0, pad=0.35):
-    """整段录音按章切开：texts 是各章念的字（念法），words 是 transcribe_words 的结果，x 是整段音频（sr 采样率）。
-    做法：两边都拉成同一种写法（tokens），逐字对齐（difflib）；第 i 章最后一个对上的字说完、第 i+1 章第一个对上的字开口，
-    在这两个时刻之间（前后各放宽 pad 秒）找最长的一段静音（10 毫秒一窗，低于 quiet_db），切在它正中间。
-    返回 [{"秒": 切点, "静音秒": 这段静音多长, "上章末字止": …, "下章首字起": …, "对上": True/False}]，共 len(texts)-1 个。"""
+def align_words(texts, words):
+    """几段念法 texts 和逐词时间 words 逐字对齐：返回 (记号, 每个记号属于第几段, {第几个记号: (起秒, 止秒)})，没对上的不在里面。"""
     import difflib
-    import numpy as np
     ref, owner = [], []
     for i, t in enumerate(texts):
         tk = tokens(t)
@@ -2369,6 +2365,16 @@ def chapter_cuts(texts, words, x, sr=SR, quiet_db=-45.0, pad=0.35):
     for a, b, n in difflib.SequenceMatcher(None, ref, hyp, autojunk=False).get_matching_blocks():
         for k in range(n):
             hit[a + k] = times[b + k]
+    return ref, owner, hit
+
+
+def chapter_cuts(texts, words, x, sr=SR, quiet_db=-45.0, pad=0.35):
+    """整段录音按章切开：texts 是各章念的字（念法），words 是 transcribe_words 的结果，x 是整段音频（sr 采样率）。
+    做法：两边都拉成同一种写法（tokens），逐字对齐（difflib）；第 i 章最后一个对上的字说完、第 i+1 章第一个对上的字开口，
+    在这两个时刻之间（前后各放宽 pad 秒）找最长的一段静音（10 毫秒一窗，低于 quiet_db），切在它正中间。
+    返回 [{"秒": 切点, "静音秒": 这段静音多长, "上章末字止": …, "下章首字起": …, "对上": True/False}]，共 len(texts)-1 个。"""
+    import numpy as np
+    ref, owner, hit = align_words(texts, words)
     win = int(sr * 0.01)
     m = len(x) // win
     db = 20 * np.log10(np.sqrt((x[:m * win].reshape(m, win) ** 2).mean(axis=1)) + 1e-9)

@@ -95,6 +95,7 @@ MiMo 备用声音念英文名（12-28 加，只管 engine=mimo，没有开关）
     · 语速微调（--no-tempo-adjust 关）：每条和 参考语速 × 色板语速系数 比，6% 以内不动、6–12% 后期变速（不改音高，最多 8%）、
       超过 12% 重录（共用最多再录和预算）。2027-01-02 起小米（engine=mimo）只放慢、不加快（tempo_decision 的 slow_only，
       环境变量 FD_MIMO_SLOW_ONLY=off 照旧）：01-01 有 3 段被加快 4–5%，用户听着偏快。周日对谈另算，没动。
+停顿分层（2027-01-02 加，开关"小米停顿分层"，默认关）：只管小米。选定的那一条在后期之前按标点调停顿（pause_tiers.py），要多听写一遍。
     · 按日子把关时长（--no-duration-gate 关；--day-type 日常／周六／周日）：读那一天写稿提示词文末"程序检查"的"成片时长分钟"，
       配音前按字数估（含块间停顿、声音包），超出就停、不配音；配完按实际再算，超出时退出码 1。
     日常一期：$PY pipeline/tts.py 稿.md --host Shirley --style-map 稿.md --chapter-wavs --out 产出/人声
@@ -139,6 +140,7 @@ import keys                      # noqa: E402
 import tts_engines as E          # noqa: E402
 import tts_qc as Q               # noqa: E402
 import sentence_patch as SP       # noqa: E402  （只重录念错的句子，开关默认关）
+import pause_tiers as PT          # noqa: E402  （小米停顿分层，开关默认关）
 import voice_print as VP         # noqa: E402  （音色把关；模型用到才加载，装不上就只记"未判"）
 
 # ============================ 可改区 ============================
@@ -1803,6 +1805,26 @@ def _finish(chapters, chunks, finals, qc_rows, calls, cfg, out_dir, run, title, 
             "chapters": chapters_out, "qc": qc_rows, "chapter_wavs": chapter_files}
 
 
+def _pause_tiers(best, text, paras, dst, log):
+    """选定的那一条按标点调停顿（pause_tiers.py）。返回 (后面用哪个文件, 记录)。要再听写一遍拿逐词时间；整步时间紧、听写出错就不做，用原来那条。"""
+    if time.monotonic() - STARTED >= MIMO_STEP_S:
+        return best["raw"], {"没做": "时间紧"}
+    try:
+        t0 = time.monotonic()
+        raw, wdir = Path(best["raw"]), CACHE / "whisper" / best["key"]
+        old = wdir / f"{raw.stem}_words.json"
+        if old.exists() and old.stat().st_mtime < raw.stat().st_mtime:          # 录音重录过，上次的逐词时间是旧录音的
+            wdir = wdir / f"words_{raw.stat().st_mtime_ns}"
+        words = Q.transcribe_words(raw, wdir)
+        src, rec = PT.adjust_file(best["raw"], dst, text, words, paras, spoken)
+    except Exception as e:                            # noqa: BLE001  这一步只是修饰，坏了不能耽误出刊
+        log(f"    停顿分层没做成，用原来那条：{type(e).__name__}: {str(e)[:200]}")
+        return best["raw"], {"没做": f"{type(e).__name__}: {str(e)[:200]}"}
+    log(f"    停顿分层：{rec['标点处']} 处标点改了 {rec['改了几处']} 处，没把握不动 {rec['没把握不动']} 处，长度 {rec['长度变化']:+.1%}，"
+        f"用了 {time.monotonic() - t0:.0f} 秒")
+    return src, rec
+
+
 def _post(src_wav, base, tempo=None, level_text=None, info=None):
     """后期：转 24k 单声道（tempo 给了就同时用 atempo 变速，不改音高）→ 去首尾静音 →（level_text 给了就句子级找平，
     按这段原稿数句子）→ 统一响度。返回 (统一响度后的 WAV, 去掉的静音秒数, 响度记录)；info 是字典时把找平记录放进去。
@@ -1887,6 +1909,9 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
             + (f"；换成默认词的章：{swapped}" if swapped else ""))
     run_id = [cfg.ident(), text] + ([style_map] if style_map else []) + (
         [{"第十轮": [palette, level, tempo]}] if (palette or level or tempo) else [])
+    tiers = cfg.engine == "mimo" and qc and PT.switch()[0]          # 小米停顿分层（2027-01-02 加，默认关）
+    if tiers:
+        run_id.append("停顿分层")
     run = CACHE / "runs" / (_safe_name(out_dir.name) + "_" +
                             hashlib.sha1(json.dumps(run_id, ensure_ascii=False)
                                          .encode()).hexdigest()[:8])
@@ -1967,7 +1992,9 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
             log(f"    语速：{rd['字每秒']} 字／秒，目标 {rd['目标字每秒']}（差 {rd['相差']:+.1%}），后期变速 ×{f}")
         pinfo = {}
         total_t = round((bt or 1.0) * (f or 1.0), 4) if (bt or f) else None
-        norm, trimmed, ln = _post(best["raw"], run / f"chunk{ch['index'] + 1:02d}", tempo=total_t,
+        src, prec = _pause_tiers(best, ch["text"], chapters[ch["chapter"]]["paras"], run / f"chunk{ch['index'] + 1:02d}_pause.wav",
+                                 log) if tiers else (best["raw"], None)
+        norm, trimmed, ln = _post(src, run / f"chunk{ch['index'] + 1:02d}", tempo=total_t,
                                   level_text=ch["text"] if level else None, info=pinfo)
         if pinfo.get("找平", {}).get("调了几句"):
             lv = pinfo["找平"]
@@ -1988,6 +2015,7 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
                         **({"语速微调": dict(rd, 为语速再录=(info or {}).get("为语速再录", 0), 用了变速=f or 1.0)}
                            if rate_target else {}),
                         **({"句子级找平": pinfo["找平"]} if "找平" in pinfo else {}),
+                        **({"停顿分层": prec} if prec else {}),
                         **({"备用后期变速": bt} if bt else {}),
                         "_ref": dict(ref, 语速=round(ref["语速"] * bt, 2)) if (bt and ref and ref.get("语速")) else ref,
                         "各条": [_take_row(x) for x in takes]})
@@ -2006,6 +2034,9 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
         news["语速微调"] = {"设置": tempo_settings(), "变速的块": [r["块"] for r, t in zip(qc_rows, rs)
                                                             if (t.get("用了变速") or 1.0) != 1.0],
                         "为语速重录次数": sum(t.get("为语速再录", 0) for t in rs)}
+    if tiers:
+        news["停顿分层"] = PT.total([r["停顿分层"] for r in qc_rows])
+        log(f"  停顿分层：{news['停顿分层']}")
     if dur_rec:
         news["时长把关"] = dur_rec
     if bt:
