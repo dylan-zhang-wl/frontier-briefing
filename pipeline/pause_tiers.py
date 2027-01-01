@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""小米停顿分层（2027-01-02 加；开关"小米停顿分层"，环境变量 FD_PAUSE_TIERS 优先，没写按关，等用户听过样音再开）。
+"""小米停顿分层（2027-01-02 加，同日按用户听后的意见重做；开关"小米停顿分层"，环境变量 FD_PAUSE_TIERS 优先，没写按关）。
 
-为什么：01-01 第一期小米当主声音，听着偏快、偏平。量下来句内语速和谷歌几乎一样，差在停顿：小米不到 0.4 秒的短停只占 35%（谷歌 47–49%），
-0.4–0.6 秒的占 30%（谷歌 22–25%），逗号常停得和句号一样久，听不出哪里是一句的结尾。
+为什么：01-01 第一期小米当主声音，用户听着该停的地方不够；试听后选"多停一点"，但要"别刻意停，做到最自然"。
+把 12-30、12-31（谷歌）和 01-01（小米）的成品按标点量过：句末两家差不多（中位 0.61 对 0.58 秒），段落小米短一截（0.82 对 0.69），
+逗号小米反而停得更久、更勤（0.245 对 0.29；四成多对八成的逗号有停顿）。逗号、句号、段落三层挨得近，听不出哪里是一句、一段的结尾。
 
-做法（只在选定的那一条上做，不重录；tts.make_episode 在统一响度之前调）：
-  1. 逐词时间（再听写一遍，带每个字的起止时刻）和原稿逐字对齐，找到每个逗号、顿号、句末、段落末落在哪段静音里。
-  2. 逗号、顿号停得久的收短，句末不够长的放长一点，段落末再长一点（TIERS）；分号、冒号、没有标点的停顿不动。
-  3. 每处最多收、放 MOST 秒；整块长度变化不超过 TOTAL，超了就按比例少改。
-  4. 只动静音：静音两头各留 KEEP_S 秒一个样本都不碰，在最轻的那一小段里剪掉或垫进去，垫的是这段静音自己的底噪，接缝 FADE_S 秒淡入淡出。
-切不准就不动：标点前后那两个字没对上、附近没有静音、有两段差不多长的静音、一段静音被两个标点同时认领。"""
+做法（只管小米配的播客；各块都选定以后一起做，不重录，只放长、不收短）：
+  1. 逐词时间（再听写一遍，带每个字的起止时刻）和原稿逐字对齐，找到每个标点落在哪段静音里（find）。
+  2. 只放长句末和段落（lift）。不往一条线上拉：原来越长的加得越多，最短的几处（顺着往下说，谷歌也这样）几乎不加；
+     快到"够长"那条线时加得越来越少，过了线不动。改完先后次序不变，同类停顿的标准差（长短差别有多大）不小于改前。
+     逗号、顿号、分号、冒号和没有标点的停顿都不动。没有随机数，同样的录音每次结果一样。
+  3. 整期不能因为停顿超线（fit）：按声音包真实的排法算成片，要超过"区间上限减 20 秒"（工作日 14 分 40 秒）就按比例少放，
+     直到一处不放；整期人声最多长 TOTAL。
+  4. 只在静音里垫（stretch）：静音两头各留 KEEP_S 秒不碰，在最轻的那一小段垫它自己的底噪，接缝 FADE_S 秒淡入淡出。
+对不准就不动：标点前后那两个字没对上、附近没有静音、有两段差不多长的静音、一段静音被两个标点同时认领。"""
 import re
-import wave
 
 import numpy as np
 
@@ -19,13 +22,16 @@ import tts_qc as Q
 
 KEY, ENV = "小米停顿分层", "FD_PAUSE_TIERS"
 SR = 24000
-# 每一类：停顿超过（逗号、顿号）或不到（句末、段落）这个数才改，往这个数靠几成。留一点不拉齐，免得每处一样长，听着机械。
-TIERS = {"顿号": ("收短", 0.22, 0.7), "逗号": ("收短", 0.30, 0.7), "句末": ("放长", 0.60, 0.7), "段落": ("放长", 0.85, 0.7)}
-MOST = {"收短": 0.30, "放长": 0.25}      # 每一处最多改多少秒
-TOTAL = 0.03              # 整块长度最多变多少
-LEAST = 0.03              # 算下来改不到这么多就不改
+# 每一类：(最多放长几秒, 原来停多久的放得最多, 停到多久就算够长、不动)。
+# 怎么定的：逗号不收短，而小米的逗号比谷歌长两成（中位 0.29 对 0.245 秒），要听出层次，句末、段落也得按同样的比例长一点：谷歌的中位
+# 0.61、0.82 乘 1.18 是 0.72、0.97，"够长"取谷歌 95% 分位（0.88、1.09）乘 1.18，约 1.0、1.25。01-01 整期算下来句末中位
+# 0.58 → 0.70、段落 0.69 → 0.90，人声长 1.6%。要再多停一点就加大第一个数（不要超过第三个减第二个，否则次序会乱）。
+LIFT = {"句末": (0.16, 0.65, 1.00), "段落": (0.28, 0.80, 1.25)}
+TOTAL = 0.03              # 整期人声最多变长多少
+SPARE_S = 20.0            # 离成片时长上限至少留几秒
+LEAST = 0.01              # 算下来不到这么多就不改（接缝本身要 10 毫秒）
 MIN_RUN_S = 0.10          # 静音至少这么长才算停顿
-CLICK_S = 0.03            # 两段静音之间只隔这么短的一点响动（轻微的口水声、换气），算同一个停顿；剪和垫只在其中较长的那段里
+CLICK_S = 0.03            # 两段静音之间只隔这么短的一点响动（轻微的口水声、换气），算同一个停顿；垫只垫在其中较长的那段里
 KEEP_S = 0.05             # 静音两头各留多少秒不碰
 FADE_S = 0.01
 REACH_S = 0.15            # 逐词时间有误差：标点前后各放宽多少秒找静音
@@ -110,15 +116,46 @@ def boundaries(x, text, words, paras=None, spoken=lambda t: t):
     return [(v[0], r) for r, v in sorted(claim.items()) if len(v) == 1 and v[0]], unsure, none
 
 
-def _want(kind, p, room):
-    """停顿 p 秒、能动的那段静音 room 秒，这一处该改多少秒（负＝收短）。"""
-    way, line, share = TIERS[kind]
-    d = (line - p) * share
-    if (way == "收短" and d >= 0) or (way == "放长" and d <= 0):
-        return 0.0
-    if way == "收短":
-        d = -min(-d, room - 2 * (KEEP_S + FADE_S))            # 两头留着不碰，中间能剪多少算多少
-    return float(np.clip(d, -MOST["收短"], MOST["放长"]))
+def find(x, text, words, paras=None, spoken=lambda t: t, tempo=1.0):
+    """一条录音里能动的停顿：{"停顿": [(类别, 停几秒, 静音起, 静音止)], "没把握": 几处, "本来没停": 几处}。
+    tempo：这一条后面还要变速几倍；"停几秒"按变速以后（听众听到的）算，静音起止是这条录音里的时间。"""
+    marks, unsure, none = boundaries(x, text, words, paras, spoken)
+    return {"停顿": [(kind, float(q - p) / tempo, float(a), float(b)) for kind, (p, q, a, b) in marks], "没把握": unsure, "本来没停": none}
+
+
+def _rise(kind, p):
+    """停了 p 秒的一处，按曲线该放长几秒：到"放得最多"那一点之前按平方涨，之后直线落到 0。"""
+    most, peak, line = LIFT[kind]
+    return most * (p / peak) ** 2 if p <= peak else max(0.0, most * (line - p) / (line - peak))
+
+
+def lift(pairs, scale=1.0):
+    """pairs＝整期的 [(类别, 停几秒)]，返回每处放长几秒。scale：时长不够时只放几成。
+    同类的标准差要是反而小了（原来就有几处特别长时会这样），就从最短的起一处处不放，直到不小于原来
+    （最多退到只放比平均长的，那时一定成立）；长短次序始终不变。"""
+    out = [0.0] * len(pairs)
+    for kind in LIFT:
+        idx = [i for i, (k, _) in enumerate(pairs) if k == kind]
+        p = np.array([pairs[i][1] for i in idx])
+        d = np.array([scale * _rise(kind, v) for v in p])
+        d[d < LEAST] = 0.0
+        for v in [None] + sorted(set(p)):
+            if v is not None:
+                d[p <= v] = 0.0
+            if not d.any() or (p + d).std() >= p.std() - 1e-12:
+                break
+        for i, v in zip(idx, d):
+            out[i] = float(v)
+    return out
+
+
+def fit(pairs, total, limit, voice_s):
+    """整期放几成：total(每处放长几秒) → 成片几秒，不许超过 limit；加起来不超过人声 voice_s 秒的 TOTAL。返回 (几成, 每处放长几秒)。"""
+    for k in range(20, 0, -1):
+        add = lift(pairs, k / 20)
+        if sum(add) <= TOTAL * voice_s and total(add) <= limit:
+            return k / 20, add
+    return 0.0, [0.0] * len(pairs)
 
 
 def _quietest(x, lo, hi, n):
@@ -127,84 +164,31 @@ def _quietest(x, lo, hi, n):
     return lo + int(np.argmin(c[n:] - c[:-n]))
 
 
-def _ramp(n):
-    return (1 - np.cos(np.linspace(0, np.pi, n))) / 2
-
-
-def _edit(x, a, b, d, sr):
-    """静音 [a, b) 秒改 d 秒：返回 (从哪个样本起, 到哪个样本止, 换成什么)。"""
+def stretch(x, edits, sr=SR):
+    """edits＝[(静音起, 静音止, 放长几秒)]，返回新音频。静音太短、放不到 LEAST 的不动。"""
     k, f = int(KEEP_S * sr), int(FADE_S * sr)
-    lo, hi, n, up = int(round(a * sr)) + k, int(round(b * sr)) - k, int(round(abs(d) * sr)), _ramp(f)
-    if d < 0:
-        i = _quietest(x, lo, hi, n + f)
-        return i, i + n + f, x[i:i + f] * (1 - up) + x[i + n:i + n + f] * up
-    m = min(hi - lo, int(0.12 * sr))
-    i = _quietest(x, lo, hi, m)
-    seg = x[i:i + m]
-    fill = np.resize(np.concatenate([seg, seg[-2:0:-1]]), n + f)         # 这段静音自己的底噪，来回铺
-    p = i + (m - f) // 2
-    return p, p + f, np.concatenate([x[p:p + f] * (1 - up) + fill[:f] * up, fill[f:n], fill[n:] * (1 - up) + x[p:p + f] * up])
-
-
-def spread(p):
-    """停顿长短的分布，写进记录用。"""
-    p = [v for v in p if v >= 0.15]
-    n = len(p) or 1
-    return {"处": len(p), "不到0.4秒": round(sum(1 for v in p if v < 0.4) / n, 3),
-            "0.4到0.6秒": round(sum(1 for v in p if 0.4 <= v < 0.6) / n, 3), "0.6秒以上": round(sum(1 for v in p if v >= 0.6) / n, 3)}
-
-
-def adjust(x, text, words, sr=SR, paras=None, spoken=lambda t: t):
-    """返回 (新音频, 记录)。一处都不改时原样返回 x。"""
-    marks, unsure, none = boundaries(x, text, words, paras, spoken)
-    rows = []
-    for kind, (p, q, a, b) in marks:
-        if b - a < 2 * (KEEP_S + FADE_S):
-            continue
-        d = _want(kind, q - p, b - a)
-        if abs(d) >= LEAST:
-            rows.append([kind, a, b, d, q - p])
-    cut, add = -sum(min(r[3], 0) for r in rows), sum(max(r[3], 0) for r in rows)
-    most = TOTAL * len(x) / sr * 0.98
-    for r in rows:                                          # 净变化超了：只把多的那一边按比例减小
-        if add - cut > most and r[3] > 0:
-            r[3] *= (cut + most) / add
-        elif cut - add > most and r[3] < 0:
-            r[3] *= (add + most) / cut
-    before = [b - a for a, b, _, _ in pauses(x, sr)]
-    rec = {"标点处": len(marks) + unsure + none, "本来没停": none, "没把握不动": unsure, "改了几处": len(rows), "原长秒": round(len(x) / sr, 2)}
+    up = (1 - np.cos(np.linspace(0, np.pi, f))) / 2
     out, pos = [], 0
-    for _, a, b, d, _ in rows:
-        i, j, y = _edit(x, a, b, d, sr)
-        out += [x[pos:i], y]
-        pos = j
-    y = np.concatenate(out + [x[pos:]]) if rows else x
-    after = [b - a for a, b, _, _ in pauses(y, sr)] if rows else before
-    rec.update({"长度变化": round(len(y) / max(1, len(x)) - 1, 4), "改前": spread(before), "改后": spread(after),
-                "各处": [{"标点": k, "秒": round(float(a), 2), "改前": round(float(p), 2), "改后": round(float(p + d), 2)} for k, a, b, d, p in rows]})
-    return y, rec
+    for a, b, d in sorted(edits):
+        lo, hi, n = int(round(a * sr)) + k, int(round(b * sr)) - k, int(round(d * sr))
+        if n < f or hi - lo < 2 * f:
+            continue
+        m = min(hi - lo, int(0.12 * sr))
+        i = _quietest(x, lo, hi, m)
+        seg = x[i:i + m]
+        fill = np.resize(np.concatenate([seg, seg[-2:0:-1]]), n + f)     # 这段静音自己的底噪，来回铺
+        p = i + (m - f) // 2
+        out += [x[pos:p], x[p:p + f] * (1 - up) + fill[:f] * up, fill[f:n], fill[n:] * (1 - up) + x[p:p + f] * up]
+        pos = p + f
+    return np.concatenate(out + [x[pos:]]) if out else x
 
 
-def adjust_file(src, dst, text, words, paras=None, spoken=lambda t: t):
-    """同上，读写 24 kHz 单声道 WAV。一处都没改就返回 src，不写新文件。"""
-    x = Q.read_audio(src, SR)
-    y, rec = adjust(x, text, words, SR, paras, spoken)
-    if not rec["改了几处"]:
-        return src, rec
-    with wave.open(str(dst), "wb") as w:
-        w.setnchannels(1), w.setsampwidth(2), w.setframerate(SR)
-        w.writeframes(np.round(np.clip(y, -1, 32767 / 32768) * 32768).astype("<i2").tobytes())
-    return dst, rec
-
-
-def total(recs):
-    """整集合计：改了几处、长度变化、分布。"""
-    did = [r for r in recs if "没做" not in r]
-    old = sum(r["原长秒"] for r in did)
-
-    def mix(k):
-        n = sum(r[k]["处"] for r in did) or 1
-        return {"处": n if did else 0, **{c: round(sum(r[k][c] * r[k]["处"] for r in did) / n, 3) for c in ("不到0.4秒", "0.4到0.6秒", "0.6秒以上")}}
-    return {"做了几块": len(did), "没做的块": len(recs) - len(did), "改了几处": sum(r["改了几处"] for r in did),
-            "没把握不动": sum(r["没把握不动"] for r in did),
-            "长度变化": round(sum(r["长度变化"] * r["原长秒"] for r in did) / old, 4) if old else 0.0, "改前": mix("改前"), "改后": mix("改后")}
+def table(pairs, add=None):
+    """各类停顿的分位数和标准差（秒），写进 qc.json。"""
+    out = {}
+    for kind in ("顿号", "逗号", "句末", "段落"):
+        p = np.array([v + (add[i] if add else 0.0) for i, (k, v) in enumerate(pairs) if k == kind])
+        if len(p):
+            out[kind] = {"处": len(p), **{n: round(float(np.percentile(p, q)), 3) for n, q in
+                                         (("10%", 10), ("25%", 25), ("中位", 50), ("75%", 75), ("90%", 90))}, "标准差": round(float(p.std()), 4)}
+    return out

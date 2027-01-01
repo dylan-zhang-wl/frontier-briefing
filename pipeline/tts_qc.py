@@ -216,10 +216,10 @@ _MANY = """
 import json, sys
 from mlx_whisper import cli
 jobs = json.loads(sys.stdin.read())
-for wav, out_dir, name, model in jobs:
+for wav, out_dir, name, model, *more in jobs:
     sys.argv = ["mlx_whisper", wav, "--model", model, "--language", "zh",
                 "--condition-on-previous-text", "False", "--output-format", "json",
-                "--output-dir", out_dir, "--output-name", name, "--verbose", "False"]
+                "--output-dir", out_dir, "--output-name", name, "--verbose", "False"] + more
     cli.main()
 """
 
@@ -2341,9 +2341,33 @@ def transcribe_words(wav_path, work_dir, prompt=""):
         r = subprocess.run(cmd, capture_output=True, text=True, env=env)
         if r.returncode or not out.exists():
             raise RuntimeError(f"Whisper（逐词）失败：{(r.stderr or r.stdout)[-400:]}")
+    return _read_words(out)
+
+
+def _read_words(out):
     d = json.loads(out.read_text(encoding="utf-8"))
     return [{"w": w["word"].strip(), "s": float(w["start"]), "e": float(w["end"])}
             for seg in d.get("segments", []) for w in seg.get("words", []) if w["word"].strip()]
+
+
+def transcribe_words_many(items, timeout=None):
+    """items：[(音频路径, 输出目录), …]，和逐条调 transcribe_words 一样，只是一个进程听完、模型只载入一次（2027-01-02 加，停顿分层用）。
+    录音比上次的逐词时间新，就是那条重录过，重听。timeout 秒内没听完抛 subprocess.TimeoutExpired。返回 {音频路径字符串: 逐词时间}。"""
+    outs = {Path(w): Path(d) / f"{Path(w).stem}_words.json" for w, d in items}
+    todo = [(w, o) for w, o in outs.items() if not o.exists() or o.stat().st_mtime < w.stat().st_mtime]
+    if todo:
+        env = dict(os.environ, HF_HUB_OFFLINE="1")
+        for k in ("MIMO_API_KEY", "GCP_ACCESS_TOKEN", "GEMINI_API_KEY"):    # 子进程用不着密钥
+            env.pop(k, None)
+        for _, o in todo:
+            o.parent.mkdir(parents=True, exist_ok=True)
+        jobs = [[str(w), str(o.parent), o.stem, WHISPER_MODEL, "--word-timestamps", "True"] for w, o in todo]
+        r = subprocess.run([str(WHISPER_BIN.parent / "python"), "-c", _MANY], input=json.dumps(jobs), capture_output=True, text=True,
+                           env=env, timeout=timeout)
+        for w, o in todo:
+            if not o.exists() or o.stat().st_mtime < w.stat().st_mtime:
+                raise RuntimeError(f"Whisper（逐词）没转出 {w.name}：{(r.stderr or r.stdout)[-400:]}")
+    return {str(w): _read_words(o) for w, o in outs.items()}
 
 
 def align_words(texts, words):
