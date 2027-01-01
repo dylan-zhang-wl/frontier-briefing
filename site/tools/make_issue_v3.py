@@ -273,11 +273,42 @@ def tidy_chart(c, tag, probs=None):
         if len(items) < len(c.get("items") or []):
             warn(tag + "：有 %d 格没有数值，去掉这几格" % (len(c["items"]) - len(items)))
             c["items"] = items
+        if c.get("base") is not None and not (isinstance(c["base"], dict) and is_num(c["base"].get("v"))):
+            warn(tag + "：基准线没有数值，去掉基准线")                       # 2027-01-02：留着会整张图空白
+            c.pop("base")
+        # 中文按万、亿记，又写了英文单位，却没写英文的数：英文页会把"420 亿"写成 420
+        big = re.search(r"[万亿]", str(c.get("unit_zh") or c.get("unit") or "")) and c.get("unit_en") is not None and not re.search(r"[万亿]", str(c["unit_en"]))
+        for it in items + ([c["base"]] if c.get("base") else []):
+            if not is_num(it.get("v_en")):
+                if it.pop("v_en", None) is not None or big:
+                    probs.append("“%s”没写英文口径的数值（v_en）" % pick_label(it))
         return None if items else "一个数值都没有"
-    if c["type"] != "dumbbell":
-        return None
+    if c["type"] == "timeline":
+        items = [it for it in c.get("items") or [] if isinstance(it, dict) and (it.get("when_zh") or it.get("when_en")) and (it.get("text_zh") or it.get("text_en"))]
+        if len(items) < len(c.get("items") or []):
+            warn(tag + "：时间线有 %d 格没写时间或没写事，去掉这几格" % (len(c["items"]) - len(items)))
+            c["items"] = items
+        return None if len(items) > 1 else "时间线不到 2 格"
+    if c["type"] == "graph":
+        nodes, seen = [], set()
+        for n in c.get("nodes") or []:
+            if not isinstance(n, dict) or n.get("id") in (None, "") or n["id"] in seen:
+                warn(tag + "：关系图有节点没写编号或编号重复，去掉：%s" % str(n)[:60])
+                continue
+            seen.add(n["id"])
+            n["zh"] = n.get("zh") or n.get("en") or str(n["id"])
+            n["en"] = n.get("en") or n["zh"]
+            if n.get("kind") not in ("core", "feat", "ghost", "apple", "ali"):   # 后两个只有 10-31 样期用过
+                n["kind"] = "feat"
+            nodes.append(n)
+        if any(not (is_num(n.get(k)) and 0 <= n[k] <= 100) for n in nodes for k in "xy"):
+            warn(tag + "：关系图有节点没写位置（或不在 0–100 里），网页会自己重新排开")
+        c["nodes"], c["links"] = nodes, [l for l in c.get("links") or [] if isinstance(l, dict)]
+        return None if nodes else "一个节点都没有"
     rows = []
     for row in c.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
         name = pick_label(row)
         pts = [p for p in row.get("points") or [] if isinstance(p, dict) and is_num(p.get("v"))]
         if not pts:
@@ -300,6 +331,9 @@ def tidy_chart(c, tag, probs=None):
         top = max(abs(p["v"]) for p in pts)
         if not is_num(row.get("max")) or row["max"] < top or row["max"] <= 0:
             row["max"] = round(top * 1.15, 4) or 1
+        elif top and row["max"] > top * 20:                       # 2027-01-02：轴写得离谱地大，所有点都挤在零上；正好 20 倍的（百分制里的 5）不动
+            warn(tag + "：“%s”那一行的轴最大值 %s 比数据大 20 倍以上，按数据重算" % (name, row["max"]))
+            row["max"] = round(top * 1.15, 4)
         row["points"] = pts
         rows.append(row)
     c["rows"] = rows
