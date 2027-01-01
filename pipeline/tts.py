@@ -520,7 +520,7 @@ def palette_default(host, chapter=None, profile=None, tested_only=True):
 
 def compose_mimo_style(host, word=None, chapter=None, context="单人", profile=None, tested_only=True):
     """MiMo 复刻备用的语气（中文导演模式）：profile"情绪色板.MiMo固定层.<主播>.<单人／对谈／视频>"的模板，{情绪} 换成这个词的
-    "MiMo指导"。选词和 compose_style 一样（只认这个人 Gemini 色板里可用的词；"不用于的章"照样换成按章默认），另外这个词对这个人的
+    "MiMo指导"（"词.<词>.<主播>.MiMo.指导"先用，那是只给这个人测过的写法）。选词和 compose_style 一样（只认这个人 Gemini 色板里可用的词；"不用于的章"照样换成按章默认），另外这个词对这个人的
     MiMo 实测（"词.<词>.<主播>.MiMo.可用"）没过线就用模板的默认情绪，记录里写明。返回 (语气, 记录)。"""
     prof = load_profile(profile)
     pal = prof.get("情绪色板") or {}
@@ -532,7 +532,7 @@ def compose_mimo_style(host, word=None, chapter=None, context="单人", profile=
     use = rec["情绪词"]
     e = (pal.get("词") or {}).get(use) or {}
     m = (e.get(host) or {}).get("MiMo") or {}
-    phrase = e.get("MiMo指导")
+    phrase = m.get("指导") or e.get("MiMo指导")       # 2027-01-02 加：这个人有自己测过的写法就用自己的，共用的那句留给没测过新写法的人
     if phrase and tested_only and not m.get("可用"):
         rec["MiMo说明"] = f"「{use}」的中文指导对 {host} 的 MiMo 复刻没过线（或没测），用默认情绪"
         phrase = None
