@@ -8,7 +8,7 @@ from datetime import date
 from pathlib import Path
 
 from . import report
-from .common import (DONE, FAILED, SKIPPED, WAITING, TODO, RUNNING, ROOT, PY, TESTDIR, DEFAULT_DB, DEFAULT_LEDGER, EDITIONS,
+from .common import (mimo_main, DONE, FAILED, SKIPPED, WAITING, TODO, RUNNING, ROOT, PY, TESTDIR, DEFAULT_DB, DEFAULT_LEDGER, EDITIONS,
                      TOOLS, State, Lock, Busy, Proc, child_env, pick_edition, frozen_editions, stamp, iso, rel, fp_file,
                      write_json, motion_switch, video_switch)
 from .ledger import Ledger
@@ -156,7 +156,8 @@ def header(c):
     print("  事件库：%s；账本：%s" % (rel(c.db), rel(c.ledger_dir)))
     st = c.ledger.status()
     print("  本月 Gemini 已记 $%.2f / 上限 $%.2f（%.0f%%）%s" % (st["Gemini已记美元"], st["上限美元"], 100 * st["比例"],
-                                                            "，剩的不够录一整期：配音走 MiMo 备用" if st["不够一期"] else ""))
+                                                            "" if not st["不够一期"] else "，剩的不够录一整期：小米没配成时谷歌接应不了" if mimo_main(c.day)[0] else
+                                                            "，剩的不够录一整期：配音走 MiMo 备用"))
     mode = []
     if c.offline:
         mode.append("离线：不联网、预算 $0，只用缓存")
@@ -296,7 +297,7 @@ def dry(c, first, last):
         if s.no < first or s.no > last:
             continue
         what, why = evaluate(c, s)
-        tag = "[%2d/17] %s（%s）" % (s.no, s.name, s.who)
+        tag = "[%2d/17] %s（%s）" % (s.no, s.name, s.whom(c))
         label = {"skip": "跳过：" + why, "adopt": "采纳：" + why, "run": "要做：" + why, "na": "不适用：" + why}[what]
         print("%s\n      %s" % (tag, label))
         if what in ("run", "adopt"):

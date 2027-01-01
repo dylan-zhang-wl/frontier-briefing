@@ -348,7 +348,7 @@ def voice(issue, a, sb):
         say("声音：%s（%s，%s）；%s" % (vp["name"], cfg.voice, cfg.model,
                                      "整段一次合成再切章" if mode == "whole" else "每章单独合成"))
     elif tempo != 1.0:
-        say("声音：备用 %s（MiMo 声音复刻，人声后期变速 ×%.2f，不改音高）" % (vp["name"], tempo))
+        say("声音：小米 %s（MiMo 声音复刻，人声后期变速 ×%.2f，不改音高）" % (vp["name"], tempo))
     chap_dir = Path.home() / ".cache/frontier-daily/tts/chapters" / ("video3_" + issue.name)
     say("配音：", cfg.describe())
     # 稿子里的阿拉伯数字配音前转成念法（字幕仍显示稿子原文）；没改的章念法和上次一样，配音缓存直接复用、不花钱

@@ -715,7 +715,7 @@ def voice_narration(R, D, tag, log, budget, engine, deadline):
     cmd = [sys.executable, "-u", str(HERE / "video3_build.py"), str(R), "--stage", "voice", "--no-gen",
            "--budget-usd", "%.3f" % (0 if engine == "mimo" else budget)] + (["--engine", "mimo"] if engine == "mimo" else [])
     t0 = time.time()
-    say("重配视频旁白（%s）：%s，预算 $%.3f，开始 %s" % (tag, "MiMo 备用" if engine == "mimo" else "Gemini 主声音", budget, stamp()))
+    say("重配视频旁白（%s）：%s，预算 $%.3f，开始 %s" % (tag, "小米 MiMo" if engine == "mimo" else "Gemini", budget, stamp()))
     try:
         r = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=min(cap, left))
         rc, out = r.returncode, (r.stdout or "") + (r.stderr or "")

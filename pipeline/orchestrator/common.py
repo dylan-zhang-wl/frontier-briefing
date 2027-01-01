@@ -363,6 +363,23 @@ def mimo_main(day):
     return v.lower() in _ON, "小米当主声音（%s 写着“%s”）" % (src, v or "没写")
 
 
+def voice_name(mimo, main, him=""):
+    """配音用了哪个声音，报告、自检、日志里怎么写（2027-01-02 加）。mimo：是不是小米；main：这一期小米是不是主声音。
+    小米当主声音：小米（主声音）／谷歌（接应），周日男声用谷歌时 him="谷歌"；谷歌当主声音：主声音／MiMo 备用（和以前一样）。"""
+    if main:
+        return ("小米（主声音，男声谷歌）" if him == "谷歌" else "小米（主声音）") if mimo else "谷歌（接应）"
+    return "MiMo 备用" if mimo else "主声音"
+
+
+def is_mimo(label):
+    """记录里写的这个声音是不是小米。旧的记录写"MiMo 备用""MiMo（男声谷歌）"，接着跑、补发时还会读到，两种都认。"""
+    return str(label or "").startswith(("MiMo", "小米"))
+
+
+def is_google(label):
+    return str(label or "").startswith(("主声音", "谷歌"))
+
+
 def dylan_google_switch():
     """小米当主声音以后，周日对谈的男声 Dylan 还用不用谷歌原声（2026-12-28 用户定：用；一周只有一期，小米念英文名又不如谷歌准）。
     fd_开关.json"周日男声用谷歌"：开／关，没写按开。"""

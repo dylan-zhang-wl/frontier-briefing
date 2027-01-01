@@ -104,12 +104,12 @@ class Reserve(unittest.TestCase):
 
     def test_rescue_order_and_stop(self):
         r, tried = self.run_voice({"谷歌"})
-        self.assertEqual((tried, r.extra["播客"], r.status), (["MiMo 备用", "主声音"], "主声音", common.DONE))
+        self.assertEqual((tried, r.extra["播客"], r.status), (["小米（主声音）", "谷歌（接应）"], "谷歌（接应）", common.DONE))      # 叫法 2027-01-02 改
         self.assertIn("播客小米没配成", r.warns[0])
-        self.assertEqual(self.run_voice({"小米"})[1], ["MiMo 备用"])
+        self.assertEqual(self.run_voice({"小米"})[1], ["小米（主声音）"])
         self.assertEqual(self.run_voice({"小米"}, main="关")[1], ["主声音", "MiMo 备用"])                  # 12 月照旧
         # 云端再来一次：谷歌先来，还不成再用小米；都算"小米当主声音"的日子，放行第 4 条不会当成出错换备用
-        for ok, want in (({"谷歌"}, ["主声音"]), ({"小米"}, ["主声音", "MiMo 备用"])):
+        for ok, want in (({"谷歌"}, ["谷歌（接应）"]), ({"小米"}, ["谷歌（接应）", "小米（主声音）"])):
             r, tried = self.run_voice(ok, first="google")
             self.assertEqual((tried, r.extra["决定"]["小米主声音"]), (want, True))
         r, _ = self.run_voice(set(), stop="1")
@@ -133,12 +133,12 @@ class Reserve(unittest.TestCase):
 
     def test_sunday_records_who_dylan_was(self):
         r, tried = self.run_voice({"各半"}, ed="sunday_deep")
-        self.assertEqual((tried, r.extra["播客"], r.extra["男声实际"]), (["女声小米、男声谷歌"], "MiMo（男声谷歌）", "谷歌"))
+        self.assertEqual((tried, r.extra["播客"], r.extra["男声实际"]), (["女声小米、男声谷歌"], "小米（主声音，男声谷歌）", "谷歌"))
         r, _ = self.run_voice({"各半"}, ed="sunday_deep", switched={"甲": {}, "乙": {"原因": "HTTP 503"}})      # 谷歌半路出错，他自动换了小米
-        self.assertEqual((r.extra["播客"], r.extra["男声实际"]), ("MiMo 备用", "小米"))
+        self.assertEqual((r.extra["播客"], r.extra["男声实际"]), ("小米（主声音）", "小米"))
         self.assertIn("503", " ".join(r.warns))
         r, tried = self.run_voice({"谷歌"}, ed="sunday_deep")
-        self.assertEqual((tried, r.extra["播客"], r.extra["男声实际"]), (["女声小米、男声谷歌", "主声音"], "主声音", "谷歌"))
+        self.assertEqual((tried, r.extra["播客"], r.extra["男声实际"]), (["女声小米、男声谷歌", "谷歌（接应）"], "谷歌（接应）", "谷歌"))
 
     def sunday(self, month=0.0, budget=1.2, him=0.4, whole=0.9, switch=True, env="开", first=""):
         c = self.ctx(month, budget=budget)

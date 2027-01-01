@@ -18,7 +18,7 @@ from pathlib import Path
 from .common import (DONE, FAILED, SKIPPED, WAITING, PIPE, TOOLS, PROMPTS, PROFILE, HELPERS, PLAYWRIGHT, EDITIONS,
                      WEB_DRAFT, STORYBOARD, NARRATION, VIDEO_VOICE, CARDS, LINEUP, NO_PODCAST,
                      read_json, write_json, rel, fp_file, fp_dir, key_lines, tail, running_scripts, today_utc, hours_ago,
-                     gemini_price_out, episode_title, iso, motion_switch, director_switch, mimo_main, dylan_google_switch, narration_switch,
+                     gemini_price_out, episode_title, iso, motion_switch, director_switch, mimo_main, voice_name, is_mimo, dylan_google_switch, narration_switch,
                      zh_wrap_switch, excerpt_photo_switch, video_switch, bare_fix_switch, card_sync_switch,
                      image_take_switch, layout_guard_switch, layout_check_switch, line_exit_switch, narration_wait_switch, silent_media, NARR_WAIT,
                      report_actual)
@@ -97,6 +97,10 @@ class Step:
     fix_text = ""            # 没过怎么办
 
     # ---- 子类按需改
+    def whom(self, c):
+        """"谁做"那一栏（报告、跑起来时的标题）。"""
+        return self.who
+
     def applies(self, c):
         return True, ""
 
@@ -979,8 +983,12 @@ class Voice(Step):
     timeout = 7200          # 12-28 从 5400 放宽：小米当主声音，补录多的那次播客录了 69 分钟（大半是听写核对）。配音程序自己仍按 5400 秒安排，多出来的只当余量
     check_text = ("配音程序自己的把关：对稿（多念漏念、字错率）、音高、音色、句子级找平、语速、成片时长；"
                   "fd 另管钱：本月 Gemini 剩的钱不够录一整期就整期走 MiMo 备用，这一期最多花 --budget-usd")
-    fix_text = ("Gemini 出错或超预算：换 MiMo 备用（Shirley、Dylan 自己的复刻）；备用也不行：这一期出'数据版'（网页不带播客），"
+    fix_text = ("小米当主声音时（2027-01-01 那一期起）：小米没配成由谷歌接应；谷歌当主声音时：Gemini 出错或超预算换 MiMo 备用（Shirley、Dylan 自己的复刻）；都不行：这一期出'数据版'（网页不带播客），"
                 "报告开头写明；稿子长短不合要求（配音前估）：停，退回写稿；项目是禁用的那个：停，叫人")
+
+    def whom(self, c):
+        d = ((c.state.step("voice") or {}).get("附加") or {}).get("决定") or {"小米主声音": not c.force_backup and mimo_main(c.day)[0]}
+        return "小米（主声音，MiMo 复刻，免费）；没配成由谷歌接应（花钱）" if d.get("小米主声音") else self.who
 
     def outputs(self, c):
         s = c.ed["人声"]
@@ -1198,24 +1206,25 @@ class Voice(Step):
             extra.update({"决定": d})
             loose = bool(((c.state.step("check") or {}).get("附加") or {}).get("放宽时长") or
                          ((c.state.step("revise") or {}).get("附加") or {}).get("放宽时长"))
+            main = bool(d.get("小米主声音"))       # 叫法见 common.voice_name：小米当主声音的日子不写"备用"
             # ---- 播客
-            pod_ok, engine, mimo = False, "MiMo 备用" if d["用备用"] else "主声音", d["用备用"]      # mimo：播客实际用的是不是小米
+            pod_ok, engine, mimo = False, voice_name(d["用备用"], main), d["用备用"]      # mimo：播客实际用的是不是小米
             say_who = {True: "小米", False: "谷歌接应", "甲": "小米"} if d.get("小米主声音") else {True: "备用", False: "主声音"}
             for attempt, backup, usd, _ in self.order(d):
                 t0 = time.time()
                 if attempt > 1 and usd:                  # 前一次可能已经花了谷歌的钱（周日男声），从这一期、本月的上限里扣掉
                     usd = round(max(0.0, min(usd, c.budget - c.ledger.issue_total("Gemini"), c.ledger.status()["剩下美元"])), 3)
                 rc, out = c.run(self, self.pod_cmd(c, backup, usd, loose),
-                                "播客·%s" % ("女声小米、男声谷歌" if backup == "甲" else "MiMo 备用" if backup else "主声音"))
+                                "播客·%s" % ("女声小米、男声谷歌" if backup == "甲" else voice_name(backup, main)))
                 spent = self.spend(c, "播客", speech / "usage.json", t0)
                 kind = None if rc == 0 else self.classify(out)
                 if rc == 0 or (kind == "配完时长" and (speech / "episode.mp3").exists()):
-                    pod_ok, engine, mimo = True, "MiMo 备用" if backup else "主声音", bool(backup)
+                    pod_ok, engine, mimo = True, voice_name(backup, main), bool(backup)
                     if d.get("男声"):                     # 男声实际用了谁：配音程序自己中途换过的，记在它的 qc.json 里
                         sw = ((read_json(speech / "qc.json", {}) or {}).get("整集") or {}).get("改用备用声音") or {}
                         him = "谷歌" if backup is not True and "乙" not in sw else "小米"
                         extra["男声实际"] = him
-                        engine = "MiMo（男声谷歌）" if backup and him == "谷歌" else engine
+                        engine = voice_name(backup, main, him)
                         if him == "小米":
                             warns.append("这一期 Dylan 用的是小米的声音：%s" % (
                                 str((sw.get("乙") or {}).get("原因") or "")[:80] if backup is not True else d["男声"]["原因"]
@@ -1249,11 +1258,11 @@ class Voice(Step):
                 if attempt > 1 and usd:
                     usd = round(max(0.0, min(usd, c.budget - c.ledger.issue_total("Gemini"), c.ledger.status()["剩下美元"])), 3)
                 rc, out = c.run(self, self.vid_cmd(c, backup, usd),
-                                "视频旁白·%s" % ("MiMo 备用" if backup else "主声音"))
+                                "视频旁白·%s" % voice_name(backup, main))
                 spent = self.spend(c, "视频旁白", c.p(VIDEO_VOICE) / "usage.json", t0)
                 if rc == 0:
                     vj = read_json(c.p(VIDEO_VOICE) / "voice.json", {}) or {}
-                    real = "MiMo 备用" if str(vj.get("engine", "")).lower() == "mimo" else "主声音"
+                    real = voice_name(str(vj.get("engine", "")).lower() == "mimo", main)
                     vid_ok, vengine = True, real
                     if "旁白和现有配音对不上" not in out:
                         vengine = real + "（旁白没改，沿用已有配音）"
@@ -1270,7 +1279,7 @@ class Voice(Step):
             if von:
                 extra["视频旁白"] = vengine if vid_ok else "没配成"
                 # 等导演的：第 14 步用播客实际用的那个声音录（小米没配成、谷歌接应的那天，旁白也用谷歌）
-                extra["视频引擎"] = "mimo" if vengine.startswith("MiMo") or (wait and vid_ok and mimo) else "gemini"
+                extra["视频引擎"] = "mimo" if is_mimo(vengine) or (wait and vid_ok and mimo) else "gemini"
             else:
                 extra.update({"视频旁白": VOICE_VIDEO_OFF, "视频开关": "关"})
         elif not von:
@@ -1559,7 +1568,7 @@ class Video(Step):
         也不会一段 Gemini 一段 MiMo。第 11 步用 Gemini 配好了旁白的正式运行不变（月度过 90% 也不在这里半路换声音）。"""
         st11 = c.state.step("voice") or {}
         rec = (st11.get("附加") or {}).get("视频引擎") or "gemini"
-        if rec == "mimo" and ((st11.get("附加") or {}).get("决定") or {}).get("小米主声音"):
+        if rec == "mimo" and self.mimo_day(c):
             return "mimo", "这一期小米是主声音"
         if rec == "mimo":
             return "mimo", "第 11 步视频旁白用的是 MiMo 备用"
@@ -1568,13 +1577,18 @@ class Video(Step):
         vdir = c.p(VIDEO_VOICE)
         # 现有视频旁白人声是 MiMo 配的（比如这一步组装时刚因为人声不在改走备用重配过）：导演重配也用它，不在同一步里换回 Gemini
         if str((read_json(vdir / "voice.json", {}) or {}).get("engine", "")).lower() == "mimo":
-            return "mimo", "现有视频旁白人声是 MiMo 备用配的"
+            return "mimo", "现有视频旁白人声是%s配的" % ("小米" if self.mimo_day(c) else " MiMo 备用")
         # 只在第 11 步记着"做完"时看（还没配音时的 --dry-run 计划照旧）。旁白等导演再录的（12-20 起的平常日子），第 11 步是有意没录、
         # 不是人声丢了：照旧用主声音，不走这一条（12-26 合并时加）
         if st11.get("状态") == DONE and not c.offline and not self.waiting(c) and not (
                 (vdir / "voice.json").exists() and any((vdir / "chapters").glob("*.wav"))):
             return "mimo", "这一期没有视频旁白的人声（%s 里没有 voice.json 或各章 wav），第 14 步 Gemini 预算是 $0，改走备用" % VIDEO_VOICE
         return rec, ""
+
+    @staticmethod
+    def mimo_day(c):
+        """这一期小米是不是主声音（按第 11 步记的决定）。"""
+        return bool((((c.state.step("voice") or {}).get("附加") or {}).get("决定") or {}).get("小米主声音"))
 
     def engine(self, c):
         return self.engine_why(c)[0]
@@ -1611,15 +1625,16 @@ class Video(Step):
         warns, real = ["导演写的旁白没用上，第 14 步当场补录第 6 步的旁白（12-20 以前 29 期一次都没有过，查导演为什么没写成）"], ""
         usd, eng = self.narration_budget(c)
         usd, order = (usd, (False, True)) if eng != "mimo" else self.rescue(c)       # --use-backup 时不先试主声音（12-26 合并时加）
+        day = self.mimo_day(c) and not getattr(c, "force_backup", False)
         for backup in order:
             t0 = time.time()
-            rc, out = c.run(self, vs.vid_cmd(c, backup, 0.0 if backup else usd), "补录视频旁白·%s" % ("MiMo 备用" if backup else "主声音"),
+            rc, out = c.run(self, vs.vid_cmd(c, backup, 0.0 if backup else usd), "补录视频旁白·%s" % voice_name(backup, day),
                             timeout=vs.timeout)
             vs.spend(c, "视频旁白（第 14 步补录）", c.p(VIDEO_VOICE) / "usage.json", t0)
             if rc == 0:
                 real = "mimo" if backup else "gemini"
                 break
-            warns.append("第 14 步补录视频旁白，%s没配成（%s）：%s" % ("备用" if backup else "主声音", vs.classify(out), _err(out)))
+            warns.append("第 14 步补录视频旁白，%s没配成（%s）：%s" % (voice_name(backup, day) if day else "备用" if backup else "主声音", vs.classify(out), _err(out)))
         if not real:
             return False, "视频旁白补录没成，这一期网页不放视频", warns, {}, ""
         extra = {"视频引擎": {"引擎": real, "原因": "导演写的旁白没用上，第 14 步补录第 6 步的旁白"}}
@@ -1627,7 +1642,7 @@ class Video(Step):
                                    *(["--engine", "mimo"] if real == "mimo" else [])), "补录后组装视频")
         if rc != 0:
             return False, "视频没组装成，这一期网页不放视频：" + "；".join(key_lines(out, 3)), warns, extra, out
-        return True, "导演写的旁白没用上，补录了第 6 步的旁白（%s）" % ("MiMo 备用" if real == "mimo" else "主声音"), warns, extra, out
+        return True, "导演写的旁白没用上，补录了第 6 步的旁白（%s）" % voice_name(real == "mimo", day), warns, extra, out
 
     def rescue(self, c):
         """用小米补录视频旁白时，谷歌接不接应 → (谷歌最多花多少, 先后用谁)。只有小米当主声音的日子、第 11 步算过接得住才接（2027-01-02 加）；
@@ -1732,8 +1747,8 @@ class Video(Step):
                 "无声样片（旁白等导演写好再录，时间按字数估）：" + c.show(self.draft_cmd(c)) + "（本机，不花钱）",
                 ("视频导演：" + c.show(self.director_cmd(c)) + "（Claude 订阅；两轮导演＋画导演要的图＋组装，最多 %d 分钟，失败或超时用老路那一版）" % (
                     self.director_budget(c) // 60 + 5)) if don else "视频导演：不做（%s）" % dwhy] + (
-            ["视频旁白：%s" % ("归导演写（%s）；过了第 7 步那套检查才重配视频旁白（Gemini，最多 $%.3f），不过就整段用第 6 步的旁白" % (
-                self.narration_on(c)[1], self.narration_budget(c)[0]) if self.narration_on(c)[0] else "不归导演（%s），用第 6 步写、第 11 步配好的" % self.narration_on(c)[1])]
+            ["视频旁白：%s" % ("归导演写（%s）；过了第 7 步那套检查才重配视频旁白（%s），不过就整段用第 6 步的旁白" % (
+                self.narration_on(c)[1], "小米，不花钱" if self.engine(c) == "mimo" else "Gemini，最多 $%.3f" % self.narration_budget(c)[0]) if self.narration_on(c)[0] else "不归导演（%s），用第 6 步写、第 11 步配好的" % self.narration_on(c)[1])]
              if don else []) + (
             ["预览：" + c.show(self.record_cmd(c)) + "（录屏约 2.5 分钟）"] if c.preview else ["不录预览（--no-preview）"]) + (
             ["画面叠压检查：" + c.show(self.overlap_cmd(c)) + "（另开一页逐 0.5 秒量卡片外框，只提醒，不挡；成片不动）"]

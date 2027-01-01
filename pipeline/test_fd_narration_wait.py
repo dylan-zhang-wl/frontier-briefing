@@ -50,7 +50,7 @@ class Ctx(B.FakeCtx):
             assert (self.issue / VJ).exists(), "没有配音就去组装"
             wj(v3 / "video3_media.json", REAL)
             (v3 / "index.html").write_text("x", encoding="utf-8")
-        elif label.startswith(("视频旁白·主", "视频旁白·M", "补录视频旁白")):
+        elif label.startswith(("视频旁白·主", "视频旁白·M", "视频旁白·小", "视频旁白·谷", "补录视频旁白")):
             wj(self.issue / VJ, {"engine": "mimo" if "--engine" in cmd else "gemini"})
         elif label == "视频导演":
             res = {"状态": "用导演版", "旁白": "导演写", "配音": [{}], "配音花费美元": 0.04, "配音引擎": "gemini"}

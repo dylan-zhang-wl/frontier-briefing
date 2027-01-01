@@ -77,6 +77,7 @@ DEFAULT_BUDGET = 0.6           # pipeline/orchestrator/cli.py --budget-usd 的�
 DEFAULT_CAP = 10.0             # pipeline/orchestrator/common.py monthly_cap() 读不到时的默认值
 CAP_REASON = re.compile(r"本月 Gemini 已记|到上限|剩下的钱不够")
 MANUAL_REASON = "命令行要求用备用"
+MIMO_NAMES = ("MiMo", "小米")   # 第 11 步记的声音名：旧的写"MiMo 备用"，2027-01-02 起小米当主声音写"小米（主声音）"（pipeline/orchestrator/common.py voice_name）
 TITLES = {1: "17 步全部做完（配图退回程序封面除外）", 2: "第 16 步验收过了", 3: "不是数据版：播客、视频旁白都配成了",
           4: "没有因为出错换成备用声音（因花费上限换的照常放行）", 5: "网页没用 --lenient；放宽只限软规则",
           6: "版别和星期几对得上", 7: "视频不超过 180 秒，播客时长在区间里", 8: "这一期、这个月的花费没超",
@@ -404,8 +405,8 @@ class Gate:
         # 12-20：第 11 步没录第一遍（视频旁白等导演再录）时，看导演重配的那一份
         vj = read_json(self.issue / VIDEO_VOICE) or read_json(self.issue / "11_视频v3_导演/终版_配音/voice.json") or {}
         uj = read_json(self.issue / human / "usage.json") or {}
-        pod_mimo = str(v.get("播客", "")).startswith("MiMo") or "mimo" in str(uj.get("引擎", "")).lower()
-        vid_mimo = str(v.get("视频旁白", "")).startswith("MiMo") or str(vj.get("engine", "")).lower() == "mimo"
+        pod_mimo = str(v.get("播客", "")).startswith(MIMO_NAMES) or "mimo" in str(uj.get("引擎", "")).lower()
+        vid_mimo = str(v.get("视频旁白", "")).startswith(MIMO_NAMES) or str(vj.get("engine", "")).lower() == "mimo"
         if d.get("小米主声音"):                  # 12-28 用户定：1 月起小米是主声音，谷歌只在小米没配成时接应
             pod_g = not pod_mimo
             if pod_g:

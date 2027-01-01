@@ -117,6 +117,19 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.failed(res), [])
         self.assertIn("备用声音", [n["类"] for n in res["备注"]])
 
+    def test_4_新叫法也认得(self):
+        """2027-01-02：小米当主声音的日子改写成"小米（主声音）""谷歌（接应）"，旁白写"等导演写好再录"；真换了备用才写"MiMo 备用"。"""
+        main = {"用备用": True, "原因": "小米当主声音，从 2027-01-01 那一期起", "小米主声音": True}
+        wait = "等导演写好再录（第一遍不录，省钱）"
+        for pod, vid, him, notes in (("小米（主声音）", "小米（主声音）", None, 0), ("小米（主声音）", wait, None, 0), ("谷歌（接应）", wait, None, 1),
+                                     ("小米（主声音，男声谷歌）", wait, "谷歌", 0), ("小米（主声音）", wait, "小米", 1)):
+            edit_json(self.state, lambda d: d["步骤"]["voice"]["附加"].update({"决定": main, "播客": pod, "视频旁白": vid, "男声实际": him}))
+            res = self.judge()
+            self.assertEqual((self.failed(res), len([n for n in res["备注"] if n["类"] == "备用声音"])), ([], notes), pod)
+        # 没有"小米主声音"这个记录、播客却写着小米：照旧按出错换了备用算，不放行
+        edit_json(self.state, lambda d: d["步骤"]["voice"]["附加"].update({"决定": {"用备用": False}, "播客": "小米（主声音）", "男声实际": None}))
+        self.assertEqual(self.failed(self.judge()), [4])
+
     def test_4_查不到原因按出错算(self):
         edit_json(self.state, lambda d: d["步骤"]["voice"].update({"附加": {"播客": "沿用已有", "视频旁白": "沿用已有", "视频引擎": "mimo"}}))
         wj(self.issue / "05_配音" / "视频旁白_v3" / "voice.json", {"engine": "mimo"})

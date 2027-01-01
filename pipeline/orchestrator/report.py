@@ -1,7 +1,7 @@
 """本期报告：<期目录>/00_调度报告.md。开头先说这一期全不全（少了什么、要你做什么），再列每一步、提醒和花费。"""
 from pathlib import Path
 
-from .common import DONE, FAILED, SKIPPED, WAITING, TODO, RUNNING, stamp, rel, read_json, write_text, NO_PODCAST, \
+from .common import DONE, FAILED, SKIPPED, WAITING, TODO, RUNNING, stamp, rel, read_json, write_text, NO_PODCAST, is_mimo, is_google, \
     report_actual
 from .selfcheck import video_off, VIDEO_OFF_LINE
 from .steps import STEPS, DIRECTOR_DIR, IMG_EXT
@@ -72,12 +72,12 @@ def backup_used(c, st):
     whole = bool((v.get("决定") or {}).get("用备用"))
     human = (c.ed or {}).get("人声") if isinstance(c.ed, dict) else None
     uj = (read_json(c.p(human) / "usage.json", {}) or {}) if human else {}
-    pod = str(v.get("播客", "")).startswith("MiMo") or (v.get("播客") == "沿用已有" and "mimo" in str(uj.get("引擎", "")).lower())
+    pod = is_mimo(v.get("播客")) or (v.get("播客") == "沿用已有" and "mimo" in str(uj.get("引擎", "")).lower())
     v14 = (st["video"].get("附加") or {}).get("视频引擎")      # 第 14 步自己改走备用时记的（分支 maint-1128-step14-backup）
-    vid = str(v.get("视频旁白", "")).startswith("MiMo") or v.get("视频引擎") == "mimo" or \
+    vid = is_mimo(v.get("视频旁白")) or v.get("视频引擎") == "mimo" or \
         (isinstance(v14, dict) and v14.get("引擎") == "mimo")
     tracks = 1 if (v.get("视频开关") == "关" or video_off(st)) else 2       # 视频开关关着：只有播客一路
-    main = str(v.get("播客", "")).startswith("主声音") or str(v.get("视频旁白", "")).startswith("主声音") or \
+    main = is_google(v.get("播客")) or is_google(v.get("视频旁白")) or \
         (v.get("播客") == "沿用已有" and "gemini" in str(uj.get("引擎", "")).lower())
     return ran, whole, [x for x, y in (("播客", pod), ("视频旁白", vid)) if y], tracks, main
 
@@ -157,14 +157,14 @@ def write(c, outcome, first, last):
         got = str(v.get("播客", ""))
         L.append("- 声音：小米（主声音）%s" % (
             "没配成，谷歌接应也没成，这一期没有播客。" if got == "没配成" else ("；周日男声 Dylan 用谷歌原声。" if v.get("男声实际") == "谷歌" else "；**Dylan 这一期也用了小米**，见第三节提醒。"
-                                                              if v.get("男声实际") else "。") if got.startswith("MiMo") else
-            "没配成，**这一期播客由谷歌接应**，见第三节提醒。" if got.startswith("主声音") else "；这一次沿用已有的配音。"))
+                                                              if v.get("男声实际") else "。") if is_mimo(got) else
+            "没配成，**这一期播客由谷歌接应**，见第三节提醒。" if is_google(got) else "；这一次沿用已有的配音。"))
     elif d.get("用备用"):
         if v.get("播客") == "没配成":
             L.append("- **配音改走 MiMo 备用**（%s），但备用也没配成，所以这一期没有播客。" % d.get("原因"))
         else:
             L.append("- **配音走了 MiMo 备用**：%s。听众听到的是 Shirley、Dylan 自己的复刻声音。" % d.get("原因"))
-    elif str(v.get("播客", "")).startswith("MiMo"):
+    elif is_mimo(v.get("播客")):
         L.append("- **播客改用了 MiMo 备用**：主声音（Gemini）这次没配成，见第三节提醒。")
     if c.offline:
         L.append("- 这次是离线跑（--offline）：不联网、不花钱，只用缓存。")
@@ -181,7 +181,7 @@ def write(c, outcome, first, last):
                 msg = "采纳已有产出。" + msg
         logs = "、".join("`%s`" % Path(x).name for x in (r.get("日志") or [])[-2:])
         secs = r.get("用时秒")
-        L.append("| %d | %s | %s | %s | %s | %s | %s |" % (s.no, s.name, s.who, status, msg.replace("|", "／"),
+        L.append("| %d | %s | %s | %s | %s | %s | %s |" % (s.no, s.name, s.whom(c), status, msg.replace("|", "／"),
                                                         ("%.0f 秒" % secs) if secs is not None else "", logs))
     L.append("")
     # ---- 三、提醒

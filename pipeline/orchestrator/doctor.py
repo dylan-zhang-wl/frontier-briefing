@@ -5,9 +5,10 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-from .common import (ROOT, PIPE, PY, VENV, CACHE, PLAYWRIGHT, PROFILE, TESTDIR, DEFAULT_LEDGER, SWITCH_FILE, tts_constants, read_json, rel,
+from .common import (mimo_main, ROOT, PIPE, PY, VENV, CACHE, PLAYWRIGHT, PROFILE, TESTDIR, DEFAULT_LEDGER, SWITCH_FILE, tts_constants, read_json, rel,
                      motion_switch, director_switch, zh_wrap_switch, excerpt_photo_switch, bare_fix_switch, card_sync_switch,
                      image_take_switch, layout_guard_switch, layout_check_switch, line_exit_switch)
 from .ledger import Ledger
@@ -310,7 +311,8 @@ class Doctor:
         else:
             mark = WARN if st["不够一期"] else OK
             self.add(mark, "本月 Gemini 花费", "已记 $%.2f / 上限 $%.2f（%.0f%%）%s" % (
-                st["Gemini已记美元"], st["上限美元"], 100 * st["比例"], "，剩的不够录一整期：配音会走 MiMo 备用" if st["不够一期"] else ""))
+                st["Gemini已记美元"], st["上限美元"], 100 * st["比例"], "" if not st["不够一期"] else
+                "，剩的不够录一整期：小米没配成时谷歌接应不了" if mimo_main(time.strftime("%Y-%m-%d"))[0] else "，剩的不够录一整期：配音会走 MiMo 备用"))
         print("        （只算经 fd 跑的；fd 上线前手动跑的没记进来）")
 
     def run(self):
