@@ -161,16 +161,24 @@ def parse_day(s):
 
 
 def guess_date(when_zh, day):
-    """读不出 sort_date 时，从“11 月 4 日”“12 月”这类说法估一个日子（只用来排序）。"""
-    m = re.search(r"(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?", when_zh or "")
+    """从“11 月 4 日”“2027 年 12 月 31 日”“明年 3 月”“12 月”这类说法读出一个日子（只用来排先后）；读不出返回 None。
+    写了年份（或今年、明年、后年）就用那一年；没写的按出刊那一天补，月份比出刊月小的算明年（2027-01-02 改：原来不看写出来的年份）。"""
+    m = re.search(r"(?:(\d{4}|[今明后])\s*年\s*)?(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?", when_zh or "")
     if not m:
         return None
-    mon, d_ = int(m.group(1)), int(m.group(2) or 15)
-    y = day.year + (1 if mon < day.month else 0)
+    yr, mon, d_ = m.group(1), int(m.group(2)), int(m.group(3) or 15)
+    y = day.year + (1 if mon < day.month else 0) if not yr else int(yr) if yr.isdigit() else day.year + "今明后".index(yr)
     try:
         return date(y, mon, d_)
     except ValueError:
         return None
+
+
+def watch_disorder(watch, day):
+    """预告看板里排反的：相邻两条能读出日子、后一条却更早，返回 [(后一条, 前一条)]。“下周”“第四季度”没法比，跳过。"""
+    dated = [(w.get("when_zh"), guess_date(w.get("when_zh"), day)) for w in watch]
+    dated = [x for x in dated if x[1]]
+    return [(b[0], a[0]) for a, b in zip(dated, dated[1:]) if b[1] < a[1]]
 
 
 def find_podcast(issue):

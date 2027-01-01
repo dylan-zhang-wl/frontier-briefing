@@ -1586,22 +1586,12 @@ for w in CFG_WATCH:
 
 
 # v3.2 预告看板画成时间轴，节点按配置里的先后排（配置要求“按时间先后排”）。
-# 能读出具体月份的几条（“11 月 4 日”“12 月”）顺手核一下先后，排反了只提醒、不改顺序（“下周”“第四季度”这类说法没法精确比较）。
-def _when_key(s):
-    m = re.search(r"(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?", s or "")
-    if not m:
-        return None
-    mon, day = int(m.group(1)), int(m.group(2) or 15)
-    if mon < int(DATE[5:7]):   # 跨年：比这一期的月份小，算明年
-        mon += 12
-    return mon * 40 + day
+# 能读出具体月份的几条（“11 月 4 日”“12 月”“2027 年 12 月 31 日”）顺手核一下先后，排反了只提醒、不改顺序
+# （“下周”“第四季度”这类说法没法精确比较）。怎么读、怎么补年份见 make_issue_v3.guess_date。
+from make_issue_v3 import watch_disorder  # noqa: E402
 
-
-_keys = [(w.get("when_zh"), _when_key(w.get("when_zh"))) for w in WATCH]
-_dated = [(t, k) for t, k in _keys if k is not None]
-for (t1, k1), (t2, k2) in zip(_dated, _dated[1:]):
-    if k2 < k1:
-        print("注意：预告看板里“%s”排在“%s”后面，但日期更早；时间轴按配置顺序画，请检查先后" % (t2, t1))
+for later, earlier in watch_disorder(WATCH, datetime.strptime(DATE, "%Y-%m-%d").date()):
+    print("注意：预告看板里“%s”排在“%s”后面，但日期更早；时间轴按配置顺序画，请检查先后" % (later, earlier))
 
 # ---------------------------------------------------------------- 9b. 国内外对照：关系类型（v3.2）
 # 每一对写 relation（词表在 site/tools/v3_site.py 的 RELATIONS）；配置没写就读网页稿 related 里的 relation；
