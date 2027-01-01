@@ -1028,6 +1028,8 @@ def build(issue, mp3, marks, dur, al, T, titles, narr, sb, cards, facts, pl=None
     js = "/* 视频 v3 场景数据 · %s · 由 site/tools/video3_build.py 生成，请勿手改 */\nwindow.FD_VIDEO3 = %s;\n" % (
         issue.name, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
     (out / "data.js").write_text(js, encoding="utf-8")
+    if sb.get("logo_off"):            # 2027-01-02：去掉的标志（那一格看不出是谁）只记在这份里，给导演和第 14 步看；播放器的 data.js 不带
+        data["logo_off"] = sb["logo_off"]
     (out / "video3_media.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
     # 本地双击打开时，浏览器不许 WebGL 读本地图片文件：把图转成 data: 地址另放一个文件（网站上用普通网址）

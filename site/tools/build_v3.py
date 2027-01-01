@@ -1296,6 +1296,7 @@ VIDEO3 = None
 if os.path.exists(V3_MEDIA):
     with open(V3_MEDIA, encoding="utf-8") as f:
         VIDEO3 = json.load(f)
+    VIDEO3.pop("logo_off", None)              # 去掉的标志：只给导演和第 14 步看，不上网页
     v3dir = os.path.dirname(V3_MEDIA)
     v3files = [VIDEO3.get("audio")] + [im[k] for im in VIDEO3.get("images", {}).values() for k in ("src", "depth") if im.get(k)]
     missing = [rel for rel in v3files if not rel or not os.path.isfile(os.path.join(v3dir, rel))]

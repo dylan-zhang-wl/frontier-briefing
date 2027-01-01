@@ -1797,7 +1797,7 @@ class Video(Step):
                         "＋".join(str((d.get(k) or {}).get("秒", "?")) for k in ("第一轮", "第二轮")), len(got),
                         "；旁白导演写" if res.get("旁白") == "导演写" else ("；旁白退回现行旁白" if str(res.get("旁白", "")).startswith("退回") else ""), mins),
                     (["导演改错用了一次：%s" % "、".join(res.get("改错"))] if res.get("改错") else []) + nar.get("提醒", [])
-                    + [x for x in res.get("提醒") or [] if "空档" in x][:2],             # 11-15：第二轮以后还在的空档
+                    + [x for x in res.get("提醒") or [] if "空档" in x or "标志没挂上" in x][:3],  # 11-15：第二轮以后还在的空档；01-02：去掉的标志
                     {"视频导演": dict({"结果": "用导演版", "用时分钟": round(mins, 1), "新画的图": got,
                                      "改错": res.get("改错") or [], "导演文件夹": rel(c.p(DIRECTOR_DIR))}, **nar.get("附加", {}))})
         except Exception as e:      # noqa: BLE001  导演只是锦上添花：fd 自己出错也用老路那一版

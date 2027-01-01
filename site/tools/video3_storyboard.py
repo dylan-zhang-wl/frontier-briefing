@@ -1573,14 +1573,24 @@ def owner_text(owner, facts, extra=None):
     return " ".join(txts)
 
 
+def owner_says(owner):
+    """一张卡上的中文字（太长截短）：提醒里用它指出是哪一格。"""
+    labels = []
+    walk_labels(owner, "x", labels)
+    t = "，".join(x for x in (str(lab.get("zh") or "").strip() for _, lab, _r in labels) if x)
+    return t[:40] + ("…" if len(t) > 40 else "")
+
+
 def _logo_lib():
     import video3_logos as LG       # 同目录：site/tools/video3_logos.py
     return LG, LG.load()
 
 
 def check_logos(sb, facts):
-    """标志小签：键要在标志库里（Simple Icons 有的自动取来），公司名要出现在这张卡上；不合格的不挂（提醒）。返回提醒。"""
-    warn = []
+    """标志小签：键要在标志库里（Simple Icons 有的自动取来），公司名要出现在这张卡上；不合格的不挂（提醒）。返回提醒。
+    因为名字没出现而去掉的，另记在 sb["logo_off"]（哪一章、哪一块、少了谁、那一格写着什么）：标志没了，那一格就看不出是谁，
+    组装把它写进 video3_media.json，导演下一轮的开场提示和第 14 步的提醒都从这里来（2027-01-02）。"""
+    warn, off = [], []
     try:
         LG, lib = _logo_lib()
     except Exception as e:  # noqa: BLE001
@@ -1613,7 +1623,11 @@ def check_logos(sb, facts):
                         warn.append("「%s」%s：标志库里没有 %s（用 site/tools/video3_logos.py 加进来），这次不挂" % (c["id"], b["id"], key))
                         continue
                     if not LG.mentioned(v, owner_text(owner if field != "logo" else extra, facts, extra if field != "logo" else None)):
-                        warn.append("「%s」%s：%s（%s）没出现在这张卡的字或引用的原文里，不挂" % (c["id"], b["id"], key, "／".join(LG.names_of(v))))
+                        name = LG.names_of(v)[0] if LG.names_of(v) else key
+                        say_ = owner_says(owner if field != "logo" else extra)
+                        warn.append("「%s」%s：%s（%s）没出现在这张卡的字或引用的原文里，不挂；这一格%s现在看不出是谁，把 %s 写进这一格的字里" % (
+                            c["id"], b["id"], key, "／".join(LG.names_of(v)), "“%s”" % say_ if say_ else "", name))
+                        off.append({"ch": c["id"], "block": b["id"], "name": name, "text": say_})
                         continue
                     keep.append(r)
                 if field == "logo":
@@ -1625,6 +1639,8 @@ def check_logos(sb, facts):
                     owner[field] = keep
                 else:
                     owner.pop(field)
+    if off:
+        sb["logo_off"] = off
     return warn
 
 

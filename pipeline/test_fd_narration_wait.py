@@ -37,6 +37,7 @@ def wj(p, o):
 class Ctx(B.FakeCtx):
     """director：导演这一趟怎么样——写成（旁白导演写）／退回／只导画面（导演里补录过现行旁白）。"""
     director = "写成"
+    notes = []                  # 导演 结果.json 的"提醒"
 
     def run(self, step, cmd, label="", timeout=None, env=None):
         rc, out = super().run(step, cmd, label, timeout, env)
@@ -53,7 +54,7 @@ class Ctx(B.FakeCtx):
         elif label.startswith(("视频旁白·主", "视频旁白·M", "补录视频旁白")):
             wj(self.issue / VJ, {"engine": "mimo" if "--engine" in cmd else "gemini"})
         elif label == "视频导演":
-            res = {"状态": "用导演版", "旁白": "导演写", "配音": [{}], "配音花费美元": 0.04, "配音引擎": "gemini"}
+            res = {"状态": "用导演版", "旁白": "导演写", "配音": [{}], "配音花费美元": 0.04, "配音引擎": "gemini", "提醒": list(self.notes)}
             if self.director == "退回":
                 res = {"状态": "退回", "原因": "时间到了", "旁白": "退回现行旁白：x", "配音": [], "配音花费美元": 0.0}
             elif self.director == "只导画面":
@@ -153,6 +154,16 @@ class Video(Base):
         self.assertEqual([x for x in self.labels(c)], ["无声样片", "视频导演"])
         self.assertEqual((r.status, self.media), (steps.DONE, REAL))
         self.assertIn("gemini", c.cmds[-1][1])                                     # 导演那边照旧用主声音
+
+    def test_dropped_logo_reaches_report(self):
+        """2027-01-02：导演第二轮以后还有标志没挂上（看不出是谁），第 14 步的提醒里要看得到；别的提醒照旧不抄。"""
+        c = self.ctx("写成")
+        c.notes = ["成片里有标志没挂上：「switch」dates“为两起隐私事件道歉”看不出是谁（少了 Anthropic）", "导演第二轮以后成片里还有空档：x", "不相干的一句"]
+        self.voice(c)
+        r = self.video(c)
+        self.assertTrue(any("少了 Anthropic" in w for w in r.warns), r.warns)
+        self.assertTrue(any("空档" in w for w in r.warns))
+        self.assertFalse(any("不相干" in w for w in r.warns))
 
     def test_director_fails_then_record(self):
         c, r = self.go("退回")

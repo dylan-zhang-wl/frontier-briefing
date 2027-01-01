@@ -382,7 +382,9 @@ def make_inputs(issue, D, sb, media, no_new, narration=False):
         rows.append("- 截图 id `%s`：图位 %s；%s；原句：%s；缩略图 `素材/截图_%s.jpg`" % (jp.stem, rec.get("slot", "full"), rec.get("url"), rec.get("quote"), jp.stem))
     lg = json.loads((ROOT / "site/assets/logos/来源.json").read_text(encoding="utf-8"))
     L = lg.get("logos", lg)
-    rows += ["", "## 四、公司标志库（`logos` 字段写键名；只挂旁白或事件卡原文里出现的公司）", ""]
+    rows += ["", "## 四、公司标志库（`logos` 字段写键名）", "",
+             "程序只看挂标志的这一格：公司名要出现在这一格的字里，或它 `ref` 引用的那条事实原文里；旁白里说到不算。对不上就把标志去掉。"
+             "所以标志不能代替名字：不要因为旁边挂了标志，就把公司名从这一格的字里删掉。", ""]
     for k in sorted(L):
         v = L[k]
         n = (v.get("names") or v.get("name") or v.get("n") or "") if isinstance(v, dict) else ""
@@ -902,6 +904,22 @@ def blank_note(media):
               "或把有图的那一块挪到开口那一句；原文截图截不成会退回白色摘录，不能指望它当章首主角。改不掉的在 改动说明.md 里写明为什么。）")
 
 
+def logo_rows(media):
+    """因为名字没出现在那一格而去掉的标志（video3_storyboard.check_logos 记的 logo_off）→ 一句一条。"""
+    return ["「%s」%s“%s”看不出是谁（少了 %s）" % (x.get("ch"), x.get("block"), x.get("text") or "", x.get("name"))
+            for x in media.get("logo_off") or [] if isinstance(x, dict)]
+
+
+def logo_note(media):
+    """第二轮开场提示里补的一段：第一轮去掉的标志。没有返回空字符串（2027-01-02 加：01-01 时间轴第四格
+    "为两起隐私事件道歉"，导演以为旁边标志写明了 Anthropic，标志却被去掉，成片里看不出是谁）。"""
+    rows = logo_rows(media)
+    if not rows:
+        return ""
+    return ("（第一轮有几处标志没挂上，因为公司名没出现在那一格的字里、也没出现在它引用的原文里：%s。"
+            "请把名字写进那一格的字里（中英文都写），或改引写着这个名字的那条事实。）" % "；".join(rows))
+
+
 # ---------------------------------------------------------------- 主流程
 def read_log(D):
     try:
@@ -1043,6 +1061,7 @@ def direct(issue, no_new=False, budget=BUDGET, work_root=None, resume=False, nar
         gaps1 = blank_note(json.loads((R / MEDIA).read_text(encoding="utf-8")))      # 11-15：第一轮的空档，第二轮必须改
         if gaps1:
             log["第一轮空档"] = [list(x) for x in blank_list(json.loads((R / MEDIA).read_text(encoding="utf-8")))]
+        gaps1 += logo_note(json.loads((R / MEDIA).read_text(encoding="utf-8")))      # 2027-01-02：第一轮去掉的标志，一并告诉第二轮
         log["导演"]["第二轮"] = run_claude(D, P2 + (NARR_NOTE2 if narr else "") + gaps1 + note,
                                        min(ROUND_MAX, int(deadline - time.time())), "第二轮")
         if not narr:
@@ -1079,6 +1098,9 @@ def direct(issue, no_new=False, budget=BUDGET, work_root=None, resume=False, nar
             log["成片空档"] = [list(x) for x in left]
             log.setdefault("提醒", []).append("导演第二轮以后成片里还有空档：%s" % "；".join(
                 "「%s」%.1f–%.1f 秒 %s" % (n, a, z, GAP_WHY.get(w, w)) for _i, n, a, z, w in left))
+        noname = logo_rows(media)         # 2027-01-02：第二轮以后还有标志被去掉的，写进提醒（不再为它多请一次导演）
+        if noname:
+            log.setdefault("提醒", []).append("成片里有标志没挂上：%s" % "；".join(noname))
         save()
         say("导演环节完成：%s（%d 秒）" % (R / "11_视频v3", time.time() - t0))
         return 0, log
