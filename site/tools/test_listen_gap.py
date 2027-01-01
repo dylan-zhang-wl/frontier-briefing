@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""“听这一段”12-26 两处改动的测试：往前找开讲段时跨过中间一段弱段（FD_LISTEN_GAP）、周末深谈从人声听（FD_LISTEN_VOICE）。
+"""“听这一段”的测试：往前找开讲段时跨过中间一段弱段（FD_LISTEN_GAP）、周末深谈从人声听（FD_LISTEN_VOICE，以上 12-26）、
+播客没讲到的要闻和快讯不放按钮（FD_LISTEN_SKIP，2027-01-02）。
 
 文字是编的；从 build_v3.py 里取出找跳点那一截单独跑，不用样期、不组装网页，公开仓库里也能跑。
 app.js 那一半（首屏“听深谈”、第一层“听这一层”）取出函数用 node 跑；没有 node 就跳过并写明。
@@ -85,6 +86,29 @@ class Gap(unittest.TestCase):
 
     def test_对谈稿不跨(self):
         self.assertEqual(jumps([X0, X1, X2], ch(P0, OPEN, WEAK, MAIN), talk=True)["X1"], 139.5)
+
+
+class Skip(unittest.TestCase):
+    """2027-01-02 加（FD_LISTEN_SKIP）：播客整集没讲到的要闻、快讯不放按钮，原来退回本章开头，放的是别的新闻。"""
+    Z = ("flash", "Z", "长风汽车召回旧款车型", "长风汽车召回两年前出厂的旧款车型，检查刹车油管。")
+    Y = ("flash", "Y", "远帆推出巡检机器人", "远帆下月推出仓库巡检机器人，先在两个城市试。")
+    PS = [("开场", 0.0, [(1.0, "欢迎收听。")]), ("要闻", 100.0, [P0]), ("快讯", 200.0, [(201.0, "远帆下月推出仓库巡检机器人，先在两个城市试。")]),
+          ("结尾", 300.0, [(300.5, "今天就到这里。")])]
+
+    def test_没讲到的不放按钮_讲到的照旧(self):
+        a, b = jumps([X0, self.Y, self.Z], self.PS), jumps([X0, self.Y, self.Z], self.PS, FD_LISTEN_SKIP="off")
+        self.assertEqual((a["Z"], b["Z"]), (None, 200.0))
+        self.assertEqual((a["Y"], a["X0"]), (b["Y"], b["X0"]))
+        self.assertIsNotNone(a["Y"])
+
+    def test_在别的章里讲到的_照旧跳过去(self):
+        z = ("flash", "X0", X0[2], X0[3])                       # 网页放快讯，播客在要闻里讲
+        self.assertEqual(jumps([z, self.Y], self.PS)["X0"], 99.5)
+
+    def test_今日一词和热点不受影响(self):
+        ps = [("开场", 0.0, [(1.0, "欢迎收听。")]), ("热点一", 50.0, [P0]), ("今日一词", 200.0, [(201.0, "这个词今天第一次讲。")]), ("结尾", 300.0, [(300.5, "今天就到这里。")])]
+        t = ("term", "term", "刹车油管", "长风汽车召回。")
+        self.assertEqual(jumps([t], ps)["term"], 200.0)
 
 
 D1 = ("deep", "D1", "这一周的深谈", "三种看法。")

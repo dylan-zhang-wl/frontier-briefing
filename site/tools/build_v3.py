@@ -1016,6 +1016,10 @@ def main_talk(text):
 # 另一个热点章明显在讲它，就跳那一章开头；都像、都不像，照旧按排第几跳（顺序一致的往期和改之前逐字相同）。
 # 环境变量 FD_LISTEN_HEADLINE=off 关掉，和改之前逐字相同。
 LISTEN_HEADLINE = (os.environ.get("FD_LISTEN_HEADLINE") or "on").strip().lower() not in ("off", "0", "false", "no", "关")
+# 2027-01-02 加：播客不必把网页上的快讯条条念到（写稿_播客.md）。整集里没有一段像这一条（最高分不到 4）的要闻、快讯，
+# 原来退回本章开头，点了放的是别的新闻；现在不放"听这一段"。环境变量 FD_LISTEN_SKIP=off 关掉，和改之前逐字相同。
+LISTEN_SKIP = (os.environ.get("FD_LISTEN_SKIP") or "on").strip().lower() not in ("off", "0", "false", "no", "关")
+LISTEN_NONE = []            # 这一期播客没讲到、不放按钮的条目：[打分用的文字]
 LISTEN_HEAD_MOVED = []      # 这一期按内容改了章的热点：[(打分用的文字, 按顺序会跳的章, 现在跳的章)]
 
 
@@ -1048,7 +1052,8 @@ def listen_at(kind, text, nth=None):
     不再退回本章开头。热点跳章开头，跳哪一章见 head_chapter（11-15 改）。
     11-16 改：按分数找到那一段以后，往前找这一条开讲的那一段（run_start）；打分数字统一写法、英文按词（grams）。
     12-08 改：本栏够分的几段其实都在讲别的条目时，也跳主讲段（strays）。
-    12-26 改：往前找时跨过中间一段弱段（gap_before）；周末深度／深谈跳第一段人声前，不跳桥段音乐开头。"""
+    12-26 改：往前找时跨过中间一段弱段（gap_before）；周末深度／深谈跳第一段人声前，不跳桥段音乐开头。
+    2027-01-02 改：要闻、快讯里整集都没讲到的一条，返回 None，页面上不放按钮（LISTEN_SKIP）。"""
     if not HAS_POD:
         return None
     keys = KIND_CH.get(kind, ())
@@ -1073,6 +1078,9 @@ def listen_at(kind, text, nth=None):
         if top_ >= 4:
             first = next(p for p, x in zip(cand, sc) if x >= max(4, top_ * 0.6))
             return jump_in(run_start(first, text, kind), text)
+        if LISTEN_SKIP and kind in ("brief", "flash") and PARAS and best is None:     # 整集都没讲这一条：不放按钮（2027-01-02 加）
+            LISTEN_NONE.append(text)
+            return None
         return own[0]["start"]
     if PARAS:                                       # 没有自己的章节：整集里找分数最高的那一轮（同分取靠前的）
         sc = para_scores(text, PARAS)
@@ -1478,6 +1486,8 @@ for sec in WEB.get("sections") or []:
                      {"分句": "配音时切出的句界", "分句＋停顿": "配音时切出的句界、再吸到人声版的停顿",
                       "估算＋停顿": "字数比例、再吸到人声版的停顿", "估算": "字数比例"}.get(_m[3], _m[3]),
                      "，请核对" if _m[3].startswith("估算") else ""))
+        if st["listen"] is None and _lt in LISTEN_NONE:
+            print("“听这一段” %s 播客里没讲到，这一条不放按钮" % sid)
         if kind != "deep":                     # 深度／深谈固定跳第一层，开场里的预告和它很像，不再报"可能跳错"
             listen_check(sid, _lt, st["listen"])
         if kind == "headline":
