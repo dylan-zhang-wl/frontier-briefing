@@ -3327,7 +3327,7 @@
   P.build = function () {
     var T = this.T, self = this, d = this.v, L = this.L;
     this.root.innerHTML =
-      '<div class="v3p' + (L === 'en' ? ' en' : '') + '" tabindex="0" role="region">' +
+      '<div class="v3p' + (L === 'en' ? ' en' : '') + (this.v.subwide ? ' subwide' : '') + '" tabindex="0" role="region">' +
         '<div class="v3stage">' +
           '<canvas class="v3gl" aria-hidden="true"></canvas>' +
           '<div class="v3poster" aria-hidden="true"></div>' +

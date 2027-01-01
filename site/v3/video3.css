@@ -202,6 +202,9 @@
 .v3sub { position: absolute; left: 50%; bottom: calc(2.4 * var(--u)); transform: translateX(-50%); z-index: 4; max-width: 86%; pointer-events: none; text-align: center; }
 .v3sub p { display: inline; margin: 0; padding: .35em .8em .38em; border-radius: .7em; background: var(--v3-sub-bg); -webkit-box-decoration-break: clone; box-decoration-break: clone;
   font: 400 clamp(14px, calc(1.85 * var(--u)), 28px)/1.55 var(--v3-body); color: var(--v3-ink3); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+/* 2027-01-02（数据写了 subwide 才有）：上面写着最宽 86%，可是从正中间起排、按内容定宽，实际只用得上一半宽，差一点点的字幕也折成两行、
+   第二行只剩"问题。"（01-01 第 87–91 秒）。按字的实际宽度算，86% 才管用；真放不下的折成差不多长的两行 */
+.v3p.subwide .v3sub { width: max-content; text-wrap: balance; }
 .v3sub i { font-style: normal; transition: color .12s linear; }
 .v3sub .nw { white-space: nowrap; }
 .v3sub i.on { color: var(--v3-ink); }

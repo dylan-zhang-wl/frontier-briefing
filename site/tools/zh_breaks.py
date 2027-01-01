@@ -24,6 +24,8 @@
    · 动词和宾语中间插了"了、过、着"的不断开：三样都是单字，而且去掉中间那个字是 jieba 词典里的词（露了面→露面、受了损→受损。
      11-30 视频引语卡"露了｜面"）；
    · 单字动词＋"走"不断开（拷走，12-01 视频时间轴"拷｜走"）；"能走多远"的"能"这类助动词不算。
+7. 正反问不断开（2027-01-02 加，环境变量 FD_ZH_WRAP_GLUE3=off 关掉，和加以前逐字相同；同样只拿掉换行点）：同一个字夹着"不"或"没"的
+   三个字（能不能、会不会、有没有、要不要）中间不换行。01-01 网页今日一词"什么、能｜不能不寄，车主应该说了算"：两个工具都在"能"后面切。
 
 依赖（只在组装时用，网页运行时不需要）：budoux、jieba，装在 ~/.venvs/frontier-daily：
     uv pip install --python ~/.venvs/frontier-daily/bin/python budoux jieba
@@ -82,6 +84,8 @@ GLUE_ENV = "FD_ZH_WRAP_GLUE"   # 2026-11-21：两个工具同错时的补漏（�
 _OFF = ("off", "0", "false", "no", "关", "关闭", "关掉")
 DEM_ONE = re.compile(r"[上下这那每同另前后]一(?=[\u4e00-\u9fff])")   # 数量短语：下一任、同一家、前一天
 GLUE2_ENV = "FD_ZH_WRAP_GLUE2"   # 2026-12-08：第二批补漏（文件头第 6 条）；写 off 关掉
+GLUE3_ENV = "FD_ZH_WRAP_GLUE3"   # 2027-01-02：正反问（文件头第 7 条）；写 off 关掉
+A_NOT_A = re.compile(r"([\u4e00-\u9fff])[不没]\1")
 _GAP = "[ " + NBSP + ZW + "]*"
 _NUM = r"[0-9][0-9.,]*" + _GAP
 ONE_NUMBER = re.compile(r"(?<![A-Za-z0-9.,])" + _NUM + "(?:万" + _GAP + _NUM + "[千百]|亿" + _GAP + _NUM + "(?:[千百]万?|万))"
@@ -101,6 +105,11 @@ def glue_on():
 def glue2_on():
     """第二批补漏开着没有：规则同 glue_on，环境变量是 FD_ZH_WRAP_GLUE2。"""
     return str(os.environ.get(GLUE2_ENV) or "").strip().lower() not in _OFF
+
+
+def glue3_on():
+    """正反问那一条开着没有：规则同 glue_on，环境变量是 FD_ZH_WRAP_GLUE3。"""
+    return str(os.environ.get(GLUE3_ENV) or "").strip().lower() not in _OFF
 
 
 def _glue2_positions(seg):
@@ -275,6 +284,11 @@ def _segment(seg):
         STATS["glued"] += n0 - len(keep)
     if glue2_on():  # 2026-12-08：第二批补漏（文件头第 6 条），也是算完以后才拿掉
         g = _glue2_positions(seg)
+        n0 = len(keep)
+        keep = [i for i in keep if i not in g]
+        STATS["glued"] += n0 - len(keep)
+    if glue3_on():  # 2027-01-02：正反问（文件头第 7 条），也是算完以后才拿掉
+        g = {m.start() + k for m in A_NOT_A.finditer(seg) for k in (1, 2)}
         n0 = len(keep)
         keep = [i for i in keep if i not in g]
         STATS["glued"] += n0 - len(keep)

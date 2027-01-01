@@ -1024,6 +1024,8 @@ def build(issue, mp3, marks, dur, al, T, titles, narr, sb, cards, facts, pl=None
         data["photolead"] = True
     if SB.photo_front_on():                      # 01-02：照片后面的线不画到照片前面（video3.js 的 PF）；FD_PHOTO_FRONT=off 不写
         data["photofront"] = True
+    if SB.sub_wide_on():                         # 01-02：字幕条用得上写好的最大宽度，不再早早折行（FD_SUB_WIDE，off 不写）
+        data["subwide"] = True
     if SB.tally_below_on():                      # 01-02 尝试版，默认关：计数模板的大字挪到地图下面（FD_TALLY_BELOW=on）
         data["tallybelow"] = True
     # 12-26：换章收线（video3.js 读 lineexit，见那边的 LX：时间轴、分岔路的线和节点跟着自己那一章退场）。关着时不写这个键

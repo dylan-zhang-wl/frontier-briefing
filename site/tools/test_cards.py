@@ -57,6 +57,21 @@ class Breaks(unittest.TestCase):
                 self.assertLessEqual(float(w), 6.2)
 
 
+@unittest.skipUnless(shutil.which("node"), "没有 node")
+class Dates(unittest.TestCase):
+    """预告看板、时间线左边那一栏窄：日期整个粘住就会在月、日中间硬断（01-01 手机版"2028 年 1 月｜1 日"）。年后面让它可以断。"""
+
+    def test_date_breaks_after_the_year(self):
+        src = (V3 / "app.js").read_text(encoding="utf-8")
+        fn = re.search(r"\n  function dateBr\(s\) \{.*?\n", src).group(0)
+        N = "\u00a0"
+        for s, want in (("2028 年 1 月 1 日", ["2028 年", "1 月 1 日"]), ("2 月 23 日", ["2 月 23 日"]), ("2027 年底", ["2027 年底"]), ("June 2026", ["June", "2026"])):
+            r = subprocess.run(["node", "-e", fn + "process.stdout.write(dateBr(%s));" % json.dumps(s.replace(" ", N) if "年" in s or "月" in s else s)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.stdout.split(" "), [x.replace(" ", N) for x in want])
+        for cls in ('"wn-when"', '"wp-when"', '"w"'):                       # 三处都用上了
+            self.assertRegex(src, r"<span class=%s>' \+ esc\(dateBr\(pick\(" % cls)
+
+
 @unittest.skipUnless(shutil.which("node") and Path(PW).exists() and CHROME, "没有 node、Playwright 或 Chrome")
 class Measured(unittest.TestCase):
     def check(self, extra_css=""):

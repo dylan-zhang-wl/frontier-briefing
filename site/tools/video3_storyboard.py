@@ -306,6 +306,12 @@ def photo_front_on():
     return str(os.environ.get("FD_PHOTO_FRONT") or "on").strip().lower() not in _OFF
 
 
+# 同日加：字幕条用得上写好的最大宽度（01-01 第 87–91 秒那句折成两行，第二行只剩"问题。"；手机竖着看时一多半字幕都折）。
+# 开着才写 subwide: true，样式在 video3.css 的 .v3p.subwide；FD_SUB_WIDE=off 和以前一样
+def sub_wide_on():
+    return str(os.environ.get("FD_SUB_WIDE") or "on").strip().lower() not in _OFF
+
+
 # 同日加，尝试版，默认关，等用户看过并排图再定：计数模板（tally）的大字（"5 个州"）从地图中间挪到地图下面（12-31 第 32–37 秒，
 # 大字压在州界和点亮的州上看不清）。FD_TALLY_BELOW=on 才写 tallybelow: true，别的画面不受影响。
 def tally_below_on():

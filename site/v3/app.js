@@ -452,6 +452,8 @@
     else if (st.kind === 'headline' && hasVid()) a += '<span class="btn sm off" aria-disabled="true">' + ICON.film + esc(t('watch_seg')) + '<span class="t">' + esc(t('watch_none')) + '</span></span>';
     return a || extra ? '<div class="acts">' + a + (extra || '') + '</div>' : '';
   }
+  // 预告看板、时间线的日期（2027-01-02）：组装时整个日期粘在一起，栏窄放不下就会在"1 月｜1 日"中间硬断；年后面让它可以断
+  function dateBr(s) { return String(s == null ? '' : s).replace(/年[ \u00a0](?=\d)/g, '年 '); }
   // 数字卡的值（2027-01-02）：在哪里可以断行、大约几个字宽（style.css 的 .kn-i b 按它缩字：放得下就是原来的 20 像素一行，
   // 放不下先缩到 16，再不够就换行）。数字和单位粘住；"至"后面、"年"和月份之间可以断，"万亿个词元"这种在量词后面断。
   function figText(v) {
@@ -737,7 +739,7 @@
     if (c.type === 'timeline') {
       inner = '<div class="tl" data-tl><div class="tl-line"><i></i></div><ol>' + c.items.map(function (x, k) {
         var cls = x.future ? 'future' : (x.today ? 'today' : 'past');
-        return '<li class="' + cls + '" style="--k:' + k + '"><span class="dt" aria-hidden="true"></span><span class="w">' + esc(pick(x, 'when')) + '</span><span class="x">' + esc(pick(x, 'text')) + citeTag(x.cite) + '</span></li>';
+        return '<li class="' + cls + '" style="--k:' + k + '"><span class="dt" aria-hidden="true"></span><span class="w">' + esc(dateBr(pick(x, 'when'))) + '</span><span class="x">' + esc(pick(x, 'text')) + citeTag(x.cite) + '</span></li>';
       }).join('') + '</ol></div>';
     } else {
       inner = '<div class="chart" data-chart="' + esc(cid) + '" style="height:' + chartH(c) + 'px" role="img" aria-label="' + esc(pick(c, 'title')) + '"></div>';
@@ -980,7 +982,7 @@
     var st = S(w.story), det = st && st.kind === 'teaser', open = !!UI.wdet[k];
     var btns = (det ? '<button class="btn sm" type="button" data-act="wdet" data-k="' + k + '" aria-expanded="' + open + '" aria-controls="wd-' + k + '">' + esc(t(open ? 'w_less' : 'w_more')) + '</button>' : '') +
       (st && !det ? '<button class="btn sm" type="button" data-act="go" data-id="' + esc(w.story) + '">' + esc(t('go_story')) + ' · ' + esc(kindLabel(st.kind)) + ICON.go + '</button>' : '');
-    return '<p class="wp-meta"><span class="st ' + esc(w.status) + '">' + esc(t('w_' + w.status)) + '</span><span class="wp-when">' + esc(pick(w, 'when')) + '</span></p>' +
+    return '<p class="wp-meta"><span class="st ' + esc(w.status) + '">' + esc(t('w_' + w.status)) + '</span><span class="wp-when">' + esc(dateBr(pick(w, 'when'))) + '</span></p>' +
       '<p class="w-text">' + esc(pick(w, 'text')) + cites(w.cite) + '</p>' +
       (btns ? '<div class="acts">' + btns + '</div>' : '') +
       (det ? '<div class="w-det" id="wd-' + k + '"' + (open ? '' : ' hidden') + '>' + paras(st['body_' + lang]) + whyBox(st) + actions(st) + '</div>' : '');
@@ -994,7 +996,7 @@
       var on = k === cur, cls = 'wn st-' + esc(w.status) + (on ? ' on' : '') + (k < cur ? ' done' : '') + (k < N - 1 && W[k + 1].status === 'rumor' ? ' to-rumor' : '');
       var inner = (k < N - 1 ? '<i class="wn-seg" aria-hidden="true"></i>' : '') +
         '<span class="wn-dot" aria-hidden="true">' + (multi ? '<svg class="wn-ring" viewBox="0 0 36 36"><circle cx="18" cy="18" r="16"/></svg>' : '') + '</span>' +
-        '<span class="wn-when">' + esc(pick(w, 'when')) + '</span><span class="wn-st">' + esc(t('w_' + w.status)) + '</span>';
+        '<span class="wn-when">' + esc(dateBr(pick(w, 'when'))) + '</span><span class="wn-st">' + esc(t('w_' + w.status)) + '</span>';
       return multi ? '<button class="' + cls + '" type="button" role="tab" id="wn-' + k + '" aria-controls="wp-' + k + '" aria-selected="' + on + '" tabindex="' + (on ? 0 : -1) + '" style="--k:' + k + '">' + inner + '</button>'
         : '<div class="' + cls + '" style="--k:0">' + inner + '</div>';
     }).join('');
