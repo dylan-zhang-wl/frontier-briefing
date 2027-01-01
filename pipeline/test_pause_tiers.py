@@ -59,7 +59,7 @@ def adjust(x, text, words, paras=None, scale=1.0, commas=False):
     pairs = [(k, p) for k, p, _, _ in found["停顿"]]
     add = P.lift(pairs, scale)
     if commas:
-        add = [a + c for a, c in zip(add, P.trim(pairs, [P.room(a, b) for _, _, a, b in found["停顿"]]))]
+        add = [a + c for a, c in zip(add, P.trim(pairs, [P.room(a, b) for _, _, a, b in found["停顿"]])[1])]
     return P.stretch(x, [(a, b, d) for (_, _, a, b), d in zip(found["停顿"], add)]), found, add
 
 
@@ -124,7 +124,9 @@ class Trim(unittest.TestCase):
 
     def kept(self, pairs, rooms):
         """哪种分布都要守住的几条。"""
-        cut = P.trim(pairs, rooms)
+        share, cut = P.trim(pairs, rooms)
+        self.assertEqual(share > 0, any(cut))
+        self.assertAlmostEqual(share * 20, round(share * 20))
         most, start = P.TRIM["逗号"][:2]
         for (k, v), r, c in zip(pairs, rooms, cut):
             self.assertLessEqual(c, 0)
@@ -160,10 +162,21 @@ class Trim(unittest.TestCase):
 
     def test_already_even(self):
         """本来就比谷歌齐：再收就更齐了，一处不收。"""
-        self.assertEqual(P.trim([("逗号", v) for v in (0.25, 0.3, 0.35, 0.4)] * 5, [1.0] * 20), [0.0] * 20)
+        self.assertEqual(P.trim([("逗号", v) for v in (0.25, 0.3, 0.35, 0.4)] * 5, [1.0] * 20), (0.0, [0.0] * 20))
+
+    def test_share_is_told(self):
+        """收了几成要报出来：标准差够就是 1.0，压着线就是几成，静音都不够、一处没收是 0。"""
+        rooms = [1.0] * len(COMMA)
+        self.assertEqual(P.trim(self.PAIRS, rooms)[0], 1.0)
+        tight = np.std([v for _, v in self.PAIRS]) - 0.002
+        with mock.patch.object(P, "SPREAD", tight):
+            share, cut = P.trim(self.PAIRS, rooms)
+        self.assertTrue(0 < share < 1)
+        self.assertLess(-sum(cut), -sum(P.trim(self.PAIRS, rooms)[1]))
+        self.assertEqual(P.trim(self.PAIRS, [0.0] * len(COMMA)), (0.0, [0.0] * len(COMMA)))
 
     def test_others_never(self):
-        self.assertEqual(P.trim([(k, v) for k in ("顿号", "句末", "段落") for v in (0.12, 0.3, 0.6, 1.2)], [1.0] * 12), [0.0] * 12)
+        self.assertEqual(P.trim([(k, v) for k in ("顿号", "句末", "段落") for v in (0.12, 0.3, 0.6, 1.2)], [1.0] * 12), (0.0, [0.0] * 12))
 
     def test_order_cannot_flip(self):
         """改参数的人容易踩的坑：收得比那段坡还多，长的会反而短过短的。"""
@@ -232,7 +245,7 @@ class Fit(unittest.TestCase):
     def test_commas_make_room(self):
         """逗号省下的秒数算进去，句末、段落就能多放几成；成片还是不过线。"""
         pairs = self.PAIRS + [("逗号", v) for v in COMMA]
-        cut = P.trim(pairs, [1.0] * len(pairs))
+        _, cut = P.trim(pairs, [1.0] * len(pairs))
         self.assertLess(sum(cut), -0.5)
         total = lambda add: 879.5 + sum(add)          # noqa: E731
         plain, _ = P.fit(pairs, total, 880, 700)
@@ -439,7 +452,7 @@ class Episode(unittest.TestCase):
             mp3, q, _ = self.run_it("comma")
         self.assertNotIn(mp3, (self.run_it("off")[0], self.run_it("on")[0]))
         t, was = q["整集"]["停顿分层"], self.run_it("on")[1]["整集"]["停顿分层"]
-        self.assertEqual(t["逗号收短几处"], 8)
+        self.assertEqual((t["逗号收了几成"], t["逗号收短几处"]), (1.0, 8))
         self.assertLess(t["改后"]["逗号"]["中位"], t["改前"]["逗号"]["中位"])
         self.assertEqual(t["改后"]["句末"], was["改后"]["句末"])
         self.assertEqual((t["改后"].get("顿号"), t["一共放长秒"]), (t["改前"].get("顿号"), was["一共放长秒"]))

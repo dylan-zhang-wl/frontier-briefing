@@ -1836,7 +1836,7 @@ def _pause_tiers(kept, chapters, chunks, finals, qc_rows, duration, run, level, 
             return M.package_seconds([(chapters[c]["title"] or "全文", sum(v) + GAP_SECONDS * (len(v) - 1)) for c, v in sorted(per.items())],
                                      duration.get("声音包", "v3"))
         limit = duration["区间分钟"][1] * 60 - PT.SPARE_S
-        cut = PT.trim(pairs, [PT.room(a, b, kept[i][1] or 1.0) for i, _, _, a, b in places]) if commas else None
+        share, cut = PT.trim(pairs, [PT.room(a, b, kept[i][1] or 1.0) for i, _, _, a, b in places]) if commas else (None, None)
         scale, add = PT.fit(pairs, total, limit, sum(secs), cut)
         made = {}
         for i, ((best, f), ch) in enumerate(zip(kept, chunks)):
@@ -1862,13 +1862,13 @@ def _pause_tiers(kept, chapters, chunks, finals, qc_rows, duration, run, level, 
             qc_rows[i]["停顿分层"]["收短"] = [{"标点": k, "秒": round(a, 2), "改前": round(p, 2), "改后": round(p + d, 2)}
                                         for (j, k, p, a, _), d in zip(places, add) if j == i and d < 0]
     rec = {"放几成": scale, "放长几处": sum(1 for d in add if d > 0), "一共放长秒": round(sum(d for d in add if d > 0), 1),
-           **({"逗号收短几处": sum(1 for d in add if d < 0), "逗号一共收短秒": round(-sum(d for d in add if d < 0), 1)} if commas else {}),
+           **({"逗号收了几成": share, "逗号收短几处": sum(1 for d in add if d < 0), "逗号一共收短秒": round(-sum(d for d in add if d < 0), 1)} if commas else {}),
            "人声变长": round(sum(add) / (sum(secs) or 1), 4),
            "成片预计秒": [round(total([0.0] * len(add)), 1), round(total(add), 1)], "成片不超过秒": limit,
            "没把握": sum(g["没把握"] for g in found), "本来没停": sum(g["本来没停"] for g in found),
            "改前": PT.table(pairs), "改后": PT.table(pairs, add)}
     log(f"  停顿分层：放长 {rec['放长几处']} 处，共 {rec['一共放长秒']} 秒"
-        + (f"；逗号收短 {rec['逗号收短几处']} 处，共 {rec['逗号一共收短秒']} 秒" if commas else "") + f"（人声 {rec['人声变长']:+.1%}）"
+        + (f"；逗号收了 {share:.0%}，收短 {rec['逗号收短几处']} 处，共 {rec['逗号一共收短秒']} 秒" if commas else "") + f"（人声 {rec['人声变长']:+.1%}）"
         + (f"；离时长上限近，只放 {scale:.0%}" if scale < 1 else "") + f"；成片预计 {rec['成片预计秒'][0]} → {rec['成片预计秒'][1]} 秒，"
         f"不超过 {limit:g} 秒；用了 {time.monotonic() - t0:.0f} 秒")
     return rec

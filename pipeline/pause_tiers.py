@@ -180,9 +180,9 @@ def room(a, b, tempo=1.0):
 
 
 def trim(pairs, rooms):
-    """逗号略收：返回每处改几秒（0 或负数）。rooms＝每处最多能收几秒。
+    """逗号略收：返回 (收了几成, 每处改几秒（0 或负数）)。rooms＝每处最多能收几秒。一处没收就是 0 成。
     收得动的先按 TRIM 的曲线收；有的静音太短收不够，比它长的就跟着少收，次序不乱。标准差小于 SPREAD 就整体按比例少收，直到不收。"""
-    out = [0.0] * len(pairs)
+    share, out = 0.0, [0.0] * len(pairs)
     for kind, (most, start, full, less, none) in TRIM.items():
         idx = sorted((i for i, (k, _) in enumerate(pairs) if k == kind), key=lambda i: pairs[i][1])
         p = np.array([pairs[i][1] for i in idx])
@@ -198,8 +198,9 @@ def trim(pairs, rooms):
             if (p - d).std() >= SPREAD:
                 for i, v in zip(idx, d):
                     out[i] = -float(v) if v else 0.0
+                share = k / 20 if d.any() else share
                 break
-    return out
+    return share, out
 
 
 def fit(pairs, total, limit, voice_s, cut=None):
