@@ -819,6 +819,7 @@
         var portrait = sw < sh, wpx = lb.fitW * ppu, hpx = lb.fitH * ppu;
         if (portrait && !lb.tight) { var k = Math.max(1, sw * (lb.fitH ? 0.9 : 0.86) / wpx); wpx *= k; hpx = lb.fitH ? 0 : 0; if (ch && ch.classList.contains('v3machine-box')) hpx = wpx * 900 / 1600; }
         if (ch) { ch.style.width = wpx.toFixed(1) + 'px'; ch.style.height = hpx ? hpx.toFixed(1) + 'px' : ''; }
+        if (ch && lb.uw) ch.style.setProperty('--u', (wpx * lb.uw).toFixed(3) + 'px');   // 01-02：计数模板的高卡，字号跟着卡片宽度走
         if (LG && lb.lgFit) lgFit(ch);      // 11-22：压图对比卡放不下才收紧（见文件头 LG②）
       }
     }
@@ -2217,6 +2218,7 @@
         (K && (b.except || {}).label ? '<span data-p="lx"><i class="k ex"></i>' + esc(S2(b.except.label, L)) + '</span>' : '') + '</div></div></div>' +
         (b.note ? '<div class="ft">' + esc(S2(b.note, L)) + '</div>' : '') + '</div>';
       Z.lb = this.label(html, { obj: Z.panel, at: V3(0, 0, 0.05), shot: b._.shA, min: 0.3, max: 1.6, fitW: PW * 0.94, fitH: PH * (tall ? 0.96 : 0.92), tight: tall });
+      if (tall) Z.lb.uw = 0.024;      // --u ＝ 卡片宽的 2.4%（手机上约 7 像素，和 1.95cqw 一样）：更宽的竖屏、转成横屏以后，字和卡片的比例都不变
       var root = Z.lb.el;
       Z.cells = root.querySelectorAll('.grid i'); Z.ln = root.querySelector('path.ln'); Z.fill = root.querySelector('path.fill');
       Z.bd = root.querySelector('path.bd'); Z.lits = root.querySelectorAll('path.lit');

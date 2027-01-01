@@ -194,14 +194,14 @@ def demo3(b, **marks):
 
 TALLY = PROBE[:PROBE.index("const out = [];")] + r"""
 const out = [];
-for (const page of process.argv.slice(2)) for (const [w, h, css] of [[1280, 720, ''], [390, 844, 'body{margin:0 16px!important}.v3stage{width:auto!important;height:auto!important}']]) {
+for (const page of process.argv.slice(2)) for (const [w, h, css] of process.env.SIZES ? JSON.parse(process.env.SIZES) : [[1280, 720, ''], [390, 844, 'body{margin:0 16px!important}.v3stage{width:auto!important;height:auto!important}']]) {
   const p = await (await b.newContext({ viewport: { width: w, height: h } })).newPage();
   const errs = []; p.on('pageerror', e => errs.push(e.message));
   await p.addInitScript(c => addEventListener('DOMContentLoaded', () => document.head.appendChild(Object.assign(document.createElement('style'), { textContent: c }))), css);
   await p.goto(pathToFileURL(page).href);
   await p.waitForFunction(() => window.__v3 && window.__v3.world, null, { timeout: 30000 }); await p.waitForTimeout(500);
   const r = await p.evaluate(() => {
-    const S = document.querySelector('.v3stage').getBoundingClientRect(), root = document.querySelector('.v3tally'), o = { w: S.width, cls: root.className, frames: [], px: {} };
+    const S = document.querySelector('.v3stage').getBoundingClientRect(), root = document.querySelector('.v3tally'), o = { w: S.width, card: root.offsetWidth, cls: root.className, frames: [], px: {} };
     const box = e => { const g = document.createRange(); if (e.matches('path,.grid')) { const q = e.getBoundingClientRect(); return [q.left, q.top, q.right, q.bottom]; } g.selectNodeContents(e); const q = g.getBoundingClientRect(); return [q.left, q.top, q.right, q.bottom]; };
     for (let t = 9; t <= 15; t += .25) { window.__v3.renderAt(t); const f = { t, r: {} }, c = root.getBoundingClientRect(); f.card = [c.left, c.top, c.right, c.bottom];
       for (const [k, q] of Object.entries({ hd: '.hd', map: 'path.ln', rg: '.rg', sn: '.sn', cl: '.cl', grid: '.grid', lgd: '.lgd', ft: '.ft' })) { const e = root.querySelector(q); if (!e) continue; let op = 1; for (let n = e; n !== document.body; n = n.parentElement) { const s = getComputedStyle(n); op *= s.visibility === 'hidden' ? 0 : +s.opacity; }
@@ -252,6 +252,13 @@ class Tally(unittest.TestCase):
             self.assertEqual(set(r["frames"][-1]["r"]) >= {"hd", "map", "cl", "grid", "ft"}, True, k)
         self.assertIn("等", res[9]["sn"])                                           # 手机上二十几个州名写不下：列到放得下，后面写"等"
         self.assertNotIn("等", res[1]["sn"])
+
+    def test_text_follows_the_card_on_any_tall_screen(self):
+        with mock.patch.dict(os.environ, {"SIZES": json.dumps([[390, 844, "body{margin:0 16px!important}.v3stage{width:auto!important;height:auto!important}"], [720, 1280, ""]])}):
+            phone, big = probe(TALLY, [demo3(tally(), tallybelow=True)])
+        self.clean(big, "720×1280")
+        for k in phone["px"]:
+            self.assertAlmostEqual(big["px"][k] / big["card"], phone["px"][k] / phone["card"], delta=.002, msg=k)
 
     def test_off_is_the_old_card(self):
         wide, phone = probe(TALLY, [demo3(tally())])

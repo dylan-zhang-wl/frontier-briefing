@@ -569,8 +569,8 @@
 .v3p.portrait .v3tally .lgd { font-size: calc(.8 * var(--u)); }
 .v3p.portrait .v3tally .lgd .k { width: calc(.7 * var(--u)); height: calc(.7 * var(--u)); }
 .v3p.portrait .v3tally .ft, .v3p.portrait .v3tally .sn { font-size: calc(.75 * var(--u)); }
-/* 01-02：竖屏的高卡（.tall，搭场景时按竖屏定的）上下排：标题、地图、大字、州名、方阵、出处。1.95cqw 的 --u 在手机上（播放器宽 354–358）约 6.9 像素，
-   最小的字 1.66 × 6.9 = 11.4 像素。选择器写长一点是为了压过上面 .v3p.portrait 那几条 */
+/* 01-02：竖屏的高卡（.tall，搭场景时按竖屏定的）上下排：标题、地图、大字、州名、方阵、出处。--u 由 video3.js 按卡片宽度写在卡片上，
+   手机上（播放器宽 354–358）约 6.9 像素，最小的字 1.66 × 6.9 = 11.4 像素。选择器写长一点是为了压过上面 .v3p.portrait 那几条 */
 .v3p .v3stage .v3tally.tall { padding: calc(1.2 * var(--u)) calc(1.5 * var(--u)) calc(1 * var(--u)); gap: calc(1 * var(--u)); }
 .v3p .v3stage .v3tally.tall .hd { font-size: calc(2.15 * var(--u)); }
 .v3p .v3stage .v3tally.tall .bd2 { flex-direction: column; align-items: stretch; gap: calc(2.3 * var(--u)); }   /* 两组（地图＋几个州、方阵＋几项）之间留得比组内宽 */
