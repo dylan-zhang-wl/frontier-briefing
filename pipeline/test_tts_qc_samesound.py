@@ -139,5 +139,84 @@ class Confirm(A.Confirm):
                 self.assertEqual(self.go(ref, "公司说陈立鹿也签了名", text, text)["复核"][0]["判"], "念错", v)
 
 
+GROK = ("模型 Grok 5 用的是 22 万块芯片，参数反而更少。", "模型Grok 无用的是22万块芯片参数反而更少")
+YI = ("参数一共是 15.42 万亿，比上一代多。", "参数一共是15.42万1比上一代多")
+
+
+class NumberHomophone(Confirm):
+    """2027-01-02 维护（经验 10.4）：数字被写成同音字（5→无、万亿→万1），第二个听写模型也这么写，不算念错、不重录，只记一笔。
+    三个模型里只要有一个听成别的数、听成不同音的字，照旧念错。"""
+
+    def judge(self, pair, sv, pf):
+        r = self.go(pair[0], pair[1], sv, pf)
+        return r["需重录"], [x["判"] for x in r["复核"] if x["类"] == "数字"], r
+
+    def test_five_as_wu(self):
+        """01-01 视频"Grok 5"：Whisper、SenseVoice 写"无"，Paraformer 写 5，录到上限还报给用户听。"""
+        good, wu = "模型grok 5用的是22万块芯片参数反而更少", "模型grok无用的是22万块芯片参数反而更少"
+        for sv, pf in ((wu, good), (good, wu), (wu, wu)):
+            again, how, r = self.judge(GROK, sv, pf)
+            self.assertFalse(again, r["原因"])
+            self.assertEqual(how, ["同音字"])
+            self.assertNotIn("数字不符", r)
+            self.assertNotIn("复核念错", r)
+            f = Q.listen_fields(r)
+            self.assertFalse([k for k in f if "请你耳听" in k])
+            self.assertEqual(f["数字同音字（只提醒）"][0]["原稿"], "5")
+        self.assertEqual(self.judge(GROK, good, good)[1], ["转写听错"])            # 两个都听成原稿：和以前一样
+
+    def test_wan_yi(self):
+        """01-01 热点二"15.42 万亿"写成"15.42万1"：连同"数字单位少字：亿"一起放过，不然照旧重录。"""
+        good, yi = "参数一共是15.42万亿比上一代多", "参数一共是15.42万1比上一代多"
+        self.assertTrue(Q.check(*YI)["数字单位"])
+        for sv, pf in ((good, yi), (yi, yi), (good, good)):
+            again, how, r = self.judge(YI, sv, pf)
+            self.assertFalse(again, r["原因"])
+            self.assertNotIn("数字单位", r)
+        two = (YI[0] + "成本是 100 万亿。", YI[1] + "成本是100万")                  # 另一处真丢了"亿"：那一处照旧
+        r = self.go(two[0], two[1], good + "成本是100万亿", good + "成本是100万亿")
+        self.assertTrue(r["需重录"])
+        self.assertEqual([x["原稿"] for x in r["数字单位"]], ["100万亿"])
+
+    def test_other_number_still_wrong(self):
+        good, wu = "模型grok 5用的是22万块芯片参数反而更少", "模型grok无用的是22万块芯片参数反而更少"
+        for bad in ("6", "15", "50", "35", "5.3", "五十", "普", "谷", "苦"):         # 有一个听成别的数、不同音的字
+            x = good.replace("5", bad)
+            for sv, pf in ((wu, x), (x, good), (x, wu), (x, x)):
+                again, how, r = self.judge(GROK, sv, pf)
+                self.assertTrue(again, (bad, sv, pf))
+                self.assertEqual(how, ["念错"], (bad, sv, pf))
+
+    def test_whisper_other_number_still_wrong(self):
+        """Whisper 自己写的不同音（groku、普、没写、别的数）：不管新模型怎么听，照旧（这一类这次只列出来，不放过）。"""
+        good, wu = "模型grok 5用的是22万块芯片参数反而更少", "模型grok无用的是22万块芯片参数反而更少"
+        for w in ("Groku用的", "Grok 普用的", "Grok 谷用的", "Grok 用的", "Grok 15用的", "Grok 50用的", "Grok 3用的"):
+            pair = (GROK[0], GROK[1].replace("Grok 无用的", w))
+            for sv, pf in ((wu, good), (wu, wu)):
+                self.assertTrue(self.judge(pair, sv, pf)[0], (w, sv, pf))
+
+    def test_known_real_errors(self):
+        """01-01 真念错的几处、经验库里的老例子：一处都不能少抓。"""
+        for ref, hyp in (("输入每百万词元 5.45 美元，输出更贵一些。", "输入每百万词元5.35美元输出更贵一些"),
+                         ("这台机器大约 5000 美元，是去年的两倍。", "这台机器大约无3万元是去年的两倍"),
+                         ("一共抽查了 1 亿元的订单，没有问题。", "一共抽查了11元的订单没有问题"),
+                         ("今天一共有十四家公司报名参加。", "今天一共有四分之一家公司报名参加"),
+                         ("公告一共有一千零九页，写得很细。", "公告一共有109页写得很细")):
+            r = self.go(ref, hyp, hyp, hyp)
+            self.assertTrue(r["需重录"], ref)
+            self.assertTrue(r.get("数字不符"), ref)
+        r = self.go("签下 34 亿美元的协议，为期三年。", "签下34亿元的协议为期三年", *["签下34亿美元的协议为期三年"] * 2)
+        self.assertTrue(r["需重录"])
+        self.assertTrue(r["数字单位"])
+
+    def test_off_is_old_number(self):
+        good, wu = "模型grok 5用的是22万块芯片参数反而更少", "模型grok无用的是22万块芯片参数反而更少"
+        with Env(FD_QC_SAMESOUND="off"):
+            self.assertEqual(self.judge(GROK, wu, good)[:2], (True, ["念错"]))
+            again, how, r = self.judge(YI, *["参数一共是15.42万亿比上一代多"] * 2)
+            self.assertEqual((again, how), (True, ["转写听错"]))                     # 以前：数字放过了，"少字：亿"还在，照旧重录
+            self.assertTrue(r["数字单位"])
+
+
 if __name__ == "__main__":
     unittest.main()

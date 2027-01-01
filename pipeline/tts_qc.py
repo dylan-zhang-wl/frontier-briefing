@@ -78,7 +78,7 @@ Slator→Slayter……）；加上第二条以后只命中 11-10 视频 Fable �
       和新模型的转写对齐（两头多带几个字、两头对不上的不算），看可疑处那几个字新模型听到的是不是原稿。
     · 至少一个新模型也听得和原稿不一样 → "复核念错"，要重录（最多 MISREAD_RETAKES＝2 次），重录后还在调用方写
       "复核念错（请你耳听）"；两个新模型都听成原稿 → Whisper 听错，不重录，记在结果的"复核"里。
-      新模型这一段对上的不到一半（音乐、截歪了）算没听清，不拿它作证；两个都没听清，这一处不重录、只记一笔。
+      （数字写成同音字的另有一条，见下面"同音数字"一节。）新模型这一段对上的不到一半（音乐、截歪了）算没听清，不拿它作证；两个都没听清，这一处不重录、只记一笔。
     · 新模型在单独的进程里跑（asr2_worker.py，环境 FD_ASR2_PYTHON，模型目录 FD_ASR2_MODELS），整期只载入一次；
       没装、载入失败、出错，这一项照旧不查（可疑处只记一笔"没复核"），数字不符照上一节直接重录，配音不会因此停下。
       每段的结果按"音频＋起止秒"存进缓存（FD_ASR2_CACHE，默认 ~/.cache/frontier-daily/tts/asr2），重跑不再听。
@@ -93,6 +93,11 @@ Slator→Slayter……）；加上第二条以后只命中 11-10 视频 Fable �
     · 原稿的"四分之一"，Whisper 写成"1⁴""1/4""1分4分"（分子在前、两个数都在、没有别的数）：只算"同音写法"，不直接算对——
       两个新模型都听成"4分之1"才不重录，有一个听得不一样照旧重录（12-20 周日深谈第 55 轮、视频旁白第 1 块）。普通的"14"不算
       （真念成"十四"也是这么写）。别的数字不符一条没动："一千零九"写成"109"，新模型听成 1009 也照重录。
+    · 原稿的数被写成同音字（2027-01-02 加，_same_sound）：01-01 视频"Grok 5"，Whisper、SenseVoice 写"无"，Paraformer 写"5"；
+      播客"15.42 万亿"几个模型写"15.42万1"。不看声调都是一个音，却判念错，录到上限还报给用户听。现在 Whisper 和听清了的新模型
+      每一个都写对了或写成同音字，就不算念错、不重录，复核记"同音字"，qc.json 那一块写"数字同音字（只提醒）"；同一处的"数字单位
+      少字：亿"一起去掉（_drop_unit）。有一个模型听成别的数、不同音的字（5→6、15、普、谷，5.45→5.35），照旧念错、照旧重录。
+      和前一个英文名连成一片的（Grok 5→groku、grook、普、谷、股）没放过：三个模型各写各的，光看字分不清有没有念出 5。
     · "Fable 5 时"写成"50"（12-28 加，_shi_as_ten）："五时""五十"一个音，不算数字不符；后面还写着"时"的照旧算。
 
 11-16 回放补的三处（2026-11-16 加；都在上面两项的开关后面，开关关着时不起作用；用户 11-16 耳听是标准答案，
@@ -1366,6 +1371,28 @@ def _number_homophone(ref_toks, hyp_toks):
     return False
 
 
+def _natural_readings(toks):
+    """转写那一段照平常念法念出来是什么：数字串只按整个数念（11 念"十一"，不念"一一"），小数点后面逐位念；别的字照留。"""
+    from spoken_numbers import digits_zh, int_zh   # noqa: E402
+    out = ""
+    for x in re.findall(r"\d+(?:\.\d+)?|\D", "".join(toks)):
+        if x[0].isdigit():
+            whole, _, frac = x.partition(".")
+            x = (digits_zh(whole) if whole[0] == "0" or len(whole) > 12 else int_zh(int(whole))) + ("点" + digits_zh(frac) if frac else "")
+        out += x
+    return {out, out.replace("两", "二"), out.replace("二", "两")}
+
+
+def _same_sound(ref_toks, hyp_toks):
+    """这段转写念出来，和原稿那个数是不是一个音（不看声调）：5→"无"、15.42 万亿→"15.42万1"。给"同音字不算念错"用，比
+    _number_homophone 严：不认"原稿的数字包含在里面"（5→15、50），转写里的数字也不许拆开逐位念（1亿→11：写 11 多半是念了"十一"）。"""
+    if not (_pinyin and hyp_toks):
+        return False
+    hyps = [_pinyin_sets(list(h)) for h in _natural_readings(_as_digits(hyp_toks))]
+    return any(len(kr) == len(kh) and all(a & b for a, b in zip(kr, kh))
+               for kr in (_pinyin_sets(list(r)) for r in _readings(ref_toks)) for kh in hyps)
+
+
 _TONE_NAMES_CACHE = {}
 
 
@@ -1572,7 +1599,7 @@ def check(ref_text, hyp_text, seconds=None, est_seconds=None, latin=False):
             reasons.append(f"专名读音：{x['名字']} 转写成了 {x['转写成']}（{x['处数']} 处），重录一次；还在就请你耳听")
     units = unit_losses(ref_text, hyp_text, ref, hyp, ops)
     for x in units:
-        reasons.append(f"数字单位{x['说明']}（原稿 {x['原稿']}，转写 {x['转写'] or '（没有）'}），重录一次；还在就请你耳听")
+        reasons.append(_unit_reason(x))
     drops = name_drops(ref_text, hyp_text)
     for x in drops:
         reasons.append(f"英文名漏念：{x['名字']}（原稿 {x['原稿']}，转写 {x['转写'] or '（没有）'}），重录一次；还在就请你耳听")
@@ -1610,6 +1637,10 @@ def check(ref_text, hyp_text, seconds=None, est_seconds=None, latin=False):
             **({"量级存疑": mags} if mags else {}),
             **({"待复核": todo} if todo else {}),
             "差异": runs, "转写": hyp_text, **({"去掉幻觉句": noise} if noise else {})}
+
+
+def _unit_reason(x):
+    return f"数字单位{x['说明']}（原稿 {x['原稿']}，转写 {x['转写'] or '（没有）'}），重录一次；还在就请你耳听"
 
 
 def _number_reason(x):
@@ -1867,7 +1898,8 @@ def _clip_window(x, times, n_hyp):
 
 
 def _model_verdict(kind, ref, x, win, text):
-    """一个新模型在这一处听到了什么 → ("照原稿"／"也不一样"／"没听清", 它在这一处听到的字)。"""
+    """一个新模型在这一处听到了什么 → ("照原稿"／"也不一样"／"没听清", 它在这一处听到的字)。
+    数字另有"同音"（2027-01-02 加）：写的字和原稿那个数一个音（5 写成"无"）。"""
     r0, r1, c0, c1 = win
     r0, r1 = max(0, r0), min(len(ref), r1)
     c0, c1 = max(r0, c0), min(r1, c1)
@@ -1890,6 +1922,8 @@ def _model_verdict(kind, ref, x, win, text):
     heard = _join(M[h0:h1])
     if kind == "数字":
         ok = _same_number(_num_unit(R, a), R[a:b], M[h0:h1])
+        if not ok and same_switch() and _same_sound(R[a:b], M[h0:h1]):
+            return "同音", heard
     elif kind == "量级":
         ok = _mag_same(R[a:b], M[h0:h1])
     else:
@@ -1898,6 +1932,24 @@ def _model_verdict(kind, ref, x, win, text):
             got = {ri: hj for op, ri, hj in pos if op == "E" and ri is not None}
             ok = all(_tone_sets(R[k]) & _tone_sets(M[got[k]]) for k in range(a, b) if _is_cjk(M[got[k]]))
     return ("照原稿" if ok else "也不一样"), heard
+
+
+_HEARD_OK = ("转写听错", "同音字")        # 数字复核：这两种都不算念错，不为它重录
+
+
+def _drop_unit(res, x, ref, hyp, reasons):
+    """复核认定这个数没念错（x 是它在"数字不符"里的那一处）：同一处"数字单位少字：亿"也去掉（2027-01-02 加）。01-01"15.42 万亿"
+    转写成"15.42万1"，数字那条放过了，"少字：亿"还在，照旧重录。只管单位字写成同音数字的（亿→1），整段一个音才算；
+    "34 亿美元"写成"34亿元"这类真少了字的不同音，照旧。就地改 res、reasons。"""
+    units = res.get("数字单位") or []
+    k = next((k for k, u in enumerate(units) if (u["原稿"], u["转写"]) == (x["原稿"], x["转写"])), None)
+    if k is None or not same_switch() or not _same_sound(ref[x["起"]:x["止"]], hyp[x["转写起"]:x["转写止"]]):
+        return
+    u = units.pop(k)
+    if _unit_reason(u) in reasons:
+        reasons.remove(_unit_reason(u))
+    if not units:
+        res.pop("数字单位")
 
 
 def confirm(items, log=print):
@@ -1943,7 +1995,11 @@ def confirm(items, log=print):
                     vs[name] = v
                     row[name] = heard
             row["各模型"] = vs
-            if any(v == "也不一样" for v in vs.values()):
+            # 2027-01-02：数字写成同音字不算念错——Whisper 和听清了的新模型每一个都是照原稿或同音才算；有一个听成别的，照旧念错
+            sounds = x["类"] == "数字" and "同音" in vs.values()
+            if sounds and "也不一样" not in vs.values() and _same_sound(ref[x["起"]:x["止"]], hyp[x["转写起"]:x["转写止"]]):
+                row["判"] = "同音字"
+            elif sounds or any(v == "也不一样" for v in vs.values()):
                 row["判"] = "念错"
             elif any(v == "照原稿" for v in vs.values()):
                 row["判"] = "转写听错"
@@ -1960,10 +2016,11 @@ def confirm(items, log=print):
                 bad.append(row)
         reasons = list(res.get("原因") or [])
         for x, row in zip(todo, rows):
-            if x["类"] == "数字" and row["判"] == "转写听错":
+            if x["类"] == "数字" and row["判"] in _HEARD_OK:
                 why = _number_reason(x)
                 if why in reasons:
                     reasons.remove(why)
+                _drop_unit(res, x, ref, hyp, reasons)
             elif x["类"] == "字词" and row["判"] == "念错":
                 heard = "、".join(f"{k}「{row.get(k, '')}」" for k in ("SenseVoice", "Paraformer") if k in row)
                 tone = "（名字按声调比）" if x.get("声调") else ""
@@ -1986,15 +2043,17 @@ def confirm(items, log=print):
         else:
             res.pop("复核念错", None)
         if res.get("数字不符"):
-            kept = [_public(x) for x, row in zip(todo, rows) if x["类"] == "数字" and row["判"] != "转写听错"]
+            kept = [_public(x) for x, row in zip(todo, rows) if x["类"] == "数字" and row["判"] not in _HEARD_OK]
             if kept:
                 res["数字不符"] = [{k: v for k, v in x.items() if k != "类"} for x in kept]
             else:
                 res.pop("数字不符")
         n_bad = sum(1 for r in rows if r["判"] == "念错")
         n_asr = sum(1 for r in rows if r["判"] == "转写听错")
+        n_same = sum(1 for r in rows if r["判"] == "同音字")
+        left = len(rows) - n_bad - n_asr - n_same
         log(f"    复核（第二个听写模型）：{len(rows)} 处，念错 {n_bad}、Whisper 听错 {n_asr}"
-            + (f"、没听清或没复核 {len(rows) - n_bad - n_asr}" if len(rows) - n_bad - n_asr else ""))
+            + (f"、数字写成同音字（只提醒）{n_same}" if n_same else "") + (f"、没听清或没复核 {left}" if left else ""))
     return done
 
 
@@ -2057,6 +2116,9 @@ def listen_fields(result):
         out["数字不符（请你耳听）"] = result["数字不符"]
     if result.get("复核念错"):
         out["复核念错（请你耳听）"] = [{k: v for k, v in x.items() if k != "各模型"} for x in result["复核念错"]]
+    same = [{k: v for k, v in x.items() if k not in ("类", "各模型")} for x in result.get("复核") or [] if x.get("判") == "同音字"]
+    if same:                                   # 2027-01-02：不用人听，只留一笔
+        out["数字同音字（只提醒）"] = same
     if result.get("英文读音"):                 # 12-28：只有 MiMo 才查
         out["英文读音（请你耳听）"] = [{k: v for k, v in x.items() if k not in ("起", "止", "常见")} for x in result["英文读音"]]
     mags = [{k: v for k, v in x.items() if k not in ("起", "止", "转写起", "转写止")}
