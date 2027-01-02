@@ -460,7 +460,15 @@ def _pinyin_sets(toks):
 def _qc_pinyin_sets(toks):
     """可疑处、新模型复核用（2026-11-16 加）：和 _pinyin_sets 一样，只是数字 1 也当 yi。"一"在不在数字上下文里，原稿和转写
     可能认得不一样（原稿"一边说"、"一封信"留着"一"，转写写成"1边说"、"1份"），这样两边照样对得上。"""
-    return [k | {"yi"} if t == "1" else (k - _RARE_READINGS.get(t, frozenset())) or k for t, k in zip(toks, _pinyin_sets(toks))]
+    out, prev = [], ""
+    for t, k in zip(toks, _pinyin_sets(toks)):
+        if t == "1":
+            k = k | {"yi"}
+        elif not (t == "识" and prev == "标"):        # "标识"念成"标志"也对，字典里两个读音都留着
+            k = (k - _RARE_READINGS.get(t, frozenset())) or k
+        out.append(k)
+        prev = t
+    return out
 
 
 # 字典里有、新闻里用不着的读音（2027-01-02 加）：留着它们，"星期"念成"星际"、"其中"念成"集中"、"中期选举"念成"中级选举"都会当成同音放过。

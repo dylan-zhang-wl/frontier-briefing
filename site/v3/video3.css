@@ -180,8 +180,7 @@
 .v3flap > span { display: block; }
 
 /* ---------- 抬头：章节、AI 标注、片头大字 ---------- */
-.v3kick { position: absolute; left: calc(2.2 * var(--u)); top: calc(1.9 * var(--u)); display: flex; align-items: center; gap: calc(.8 * var(--u)); font: 600 calc(1.1 * var(--u))/1 var(--v3-ui); color: var(--v3-ink2); opacity: 0;
-  text-shadow: 0 0 calc(.25 * var(--u)) var(--v3-stage), 0 0 calc(.35 * var(--u)) var(--v3-stage), 0 0 calc(.6 * var(--u)) var(--v3-stage), 0 0 calc(1 * var(--u)) var(--v3-stage); }   /* 压在深色大图上也看得清（01-02 加）；底色上看不出这圈光 */
+.v3kick { position: absolute; left: calc(2.2 * var(--u)); top: calc(1.9 * var(--u)); display: flex; align-items: center; gap: calc(.8 * var(--u)); font: 600 calc(1.1 * var(--u))/1 var(--v3-ui); color: var(--v3-ink2); opacity: 0; }
 .v3kick b { font: 400 calc(1.25 * var(--u))/1 var(--v3-num); color: var(--v3-acc-text); letter-spacing: .04em; }
 .v3p.dark .v3kick b { color: var(--v3-acc); }
 .v3ai { position: absolute; right: calc(2.2 * var(--u)); top: calc(1.7 * var(--u)); padding: calc(.35 * var(--u)) calc(.8 * var(--u)); border-radius: 99px; font: 500 calc(.95 * var(--u))/1.2 var(--v3-ui); color: var(--v3-ink3); background: var(--v3-sub-bg); border: 1px solid var(--v3-hair); }

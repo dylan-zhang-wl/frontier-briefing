@@ -99,6 +99,8 @@ class Suspects(unittest.TestCase):
         self.assertEqual(self.sus("今年的中期选举里", "今年的中级选举里"), [("期", "级")])
         for ref, hyp in (("承认标题那件", "承认标题内件"), ("许有限度地用", "许有限度的用"), ("其实前期也合适", "其实前期也合适"), ("代码就得重写", "代码就得虫写")):
             self.assertEqual(self.sus(ref, hyp), [], ref)
+        for ref, hyp in (("要给生成内容加标识", "要给生成内容加标志"), ("这是一个标志", "这是一个标识")):       # "标识"两种读音都对
+            self.assertEqual(self.sus(ref, hyp), [], ref)
         self.assertEqual(self.sus("LeCun说", "勒坤硕"), [])                              # 和英文直接挨着的照旧跟着跳过
         self.assertEqual(self.sus("营收增长了两成", "营收增长为两成"), [("了", "为")])     # 没有英文的照旧
 
