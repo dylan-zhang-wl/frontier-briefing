@@ -1159,6 +1159,7 @@ class _Taker:
     weights = None                        # 各块估计几秒（make_episode 写）；没写就当一样长
     until = None                          # 这一块的补录最晚补到整步的第几秒（_begin）；None＝不按段分
     cap = 0                               # 同一句的同一个英文名连着几次没念准就停；0＝不限（周日对谈、整段一次合成）
+    solo = False                          # 是不是小米录的单人播客（make_episode 写）；周日对谈、视频旁白、谷歌都是 False，只管它的几样规矩对别处不起作用
 
     def _early(self):
         """用 MiMo、时间还宽裕：后面各块按每块两条留出来，还没到 MIMO_STEP_S；而且这一块自己那份时间没用完（_begin）。"""
@@ -1353,8 +1354,8 @@ class _Taker:
 
     def pick(self, takes):
         """挑一条（pick_take）：先看对稿，再看音色有没有掉到重录线下，再看音高离参考多远，再看最大的一处多念/漏念、字错率；
-        没有一条音色过线就取音色最像的。没有音高、音色把关时和原来一样。"""
-        return pick_take(takes, self.qc)
+        没有一条音色过线就取音色最像的。没有音高、音色把关时和原来一样。小米单人播客：中文错排在英文名前面（zh_first）。"""
+        return pick_take(takes, self.qc, zh_first=self.solo and zh_first_switch())
 
     def patch(self, *a):
         """_patch 外面包一层：补句子时不管哪里出错（接口、转写、切句），都只当没补成，照旧整块重录，不连累整期。"""
@@ -1626,6 +1627,12 @@ def pick_facts_switch():
     return True, (f"环境变量 {PICK_FACTS_ENV}={v}" if v else f"没写环境变量 {PICK_FACTS_ENV}，按“开”")
 
 
+def zh_first_switch():
+    """小米单人播客挑条时，中文错是不是排在英文名前面（2027-01-02 加）。同一个环境变量 FD_QC_PICK_FACTS：没写按是；
+    写 sum（合计）退回改之前，中文错、英文名合着数；写 off 连"先比事实错"也没有了（12-12 以前），自然也不分。"""
+    return str(os.environ.get(PICK_FACTS_ENV) or "").strip().lower() not in ("sum", "合计")
+
+
 def fact_issues(res):
     """这一条对稿结果里"事实错"有几处（12-12 加，挑条用）：数字单位丢了或换了＋数字不符＋第二个听写模型判念错的字词。
     复核念错里"类"是数字的那几处同时也在"数字不符"里，只算一次。没对稿、没有这几项时是 0。
@@ -1638,7 +1645,21 @@ def fact_issues(res):
     return n + sum(1 for x in res.get("复核念错") or [] if x.get("类") != "数字")
 
 
-def pick_take(takes, qc=True, extra=None):
+def zh_issues(res):
+    """事实错分轻重（2027-01-02 加，只有小米单人播客挑条用）：(要不要重录，一处漏念／多念了几个字，中文和数字错几处，没复核的中文可疑处几处，英文名没认出来几处)，
+    从前往后比，小的赢。为什么不合着数：小米一段话常有五六个英文名，听写自己也常拼错，合着数时一处中文真念错会被几个拼错的名字盖过去。
+    · 要不要重录放第一位：对稿过了的那条，不会因为一处没复核的中文，输给英文名没念准、算要重录的（不然会为英文读音接着录）。
+    · 漏念／多念：到 RUN_LIMIT（8 个字）才算；字错率过高、时长异常这类整体对不上的算 1。以前不算事实错，漏了几十个字的能赢过错一个数的。
+    · 没复核的中文可疑处：Whisper 听着不对、第二个听写模型没装或没听清的。说不准，所以排在确定的错后面；可中文听错的比英文名少得多，仍排在英文名前面。
+      01-01 晚试录热点二后半段九条都只差英文名，选中的那条有两处中文是糊的，就是因为这两处完全没算。"""
+    n = max(res.get("最长多出") or 0, res.get("最长少掉") or 0)
+    bulk = n if n >= Q.RUN_LIMIT else int(any(r.startswith(("字错率", "时长异常")) for r in res.get("原因") or []))
+    unsure = sum(1 for x in res.get("复核") or [] if x.get("类") == "字词" and x.get("判") in ("没复核", "没听清"))
+    names = len(res.get("英文读音") or [])
+    return bool(res.get("需重录")), bulk, fact_issues(res) - names, unsure, names
+
+
+def pick_take(takes, qc=True, extra=None, zh_first=False):
     """几条里挑一条（tts.py、dialog_tts.py 共用）。先看对稿（需不需要重录）；再看 extra(x)（dialog_tts 的 MiMo 跑偏，没有就跳过）；
     再看音色：有音色过线的，就只在过线的里挑，取音高离参考最近的（音高过线的自然排在前面），再看最大一处多念／漏念、字错率；
     一条音色都没过线，就取音色相似度最高的（调用方标"音色需人工听"）。没有音高、音色把关时和原来的挑法完全一样。
@@ -1646,7 +1667,8 @@ def pick_take(takes, qc=True, extra=None):
     再比事实错几处（fact_issues），少的赢。只排在音色、音高超线、语速这几道线后面，所以"要不要再录"的判断和以前一样，
     只在都过了线的几条里换挑法；关掉时和以前逐字一样。
     12-28 加（只有 MiMo 会有）：只差英文名没念准的，"需不需要重录"这一位算不需要，在 fact_issues 里算事实错——音高超线会拦住出刊、
-    整期听着像换了人，个别英文名不会，所以先保音高、再比英文名。"""
+    整期听着像换了人，个别英文名不会，所以先保音高、再比英文名。
+    2027-01-02 加 zh_first（只有小米单人播客传真）："事实错几处"那一位换成 zh_issues 的几位，中文念错、漏念、数字不符先比，英文名最后比。"""
     any_ok = any(not timbre_failed(x) for x in takes if not x.get("废条"))
     has_rate = any(x.get("语速判") for x in takes)      # 第十轮：量了语速才多看两样——音高有没有超出、语速要不要重录（没量时和原来一样）
     facts = bool(qc) and pick_facts_switch()[0]
@@ -1661,7 +1683,7 @@ def pick_take(takes, qc=True, extra=None):
         r = (bool((x.get("音高") or {}).get("超出")), rate_failed(x)) if has_rate else ()
         w = (bool(x.get("废条")),)
         if facts:          # 12-12：音高超线（没量语速时补上这一位）之后、音高离参考多远之前，先比事实错几处
-            r = (r if has_rate else (bool((x.get("音高") or {}).get("超出")),)) + (fact_issues(x["qc"]),)
+            r = (r if has_rate else (bool((x.get("音高") or {}).get("超出")),)) + (zh_issues(x["qc"]) if zh_first else (fact_issues(x["qc"]),))
         if any_ok:
             return (b[0],) + w + e + (timbre_failed(x),) + r + (dev, b[1], b[2])
         return (b[0],) + w + e + (-((x.get("音色") or {}).get("相似度") or 0.0),) + r + (dev, b[1], b[2])
@@ -2081,6 +2103,7 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
     gate = gate or Q.gate_settings()
     taker = _Taker(ledger, fresh, qc, retakes, log, gate, patching)
     taker.total, taker.weights = len(chunks), [ch["est_seconds"] for ch in chunks]
+    taker.solo = patching and cfg.engine == "mimo"       # 命令行录播客才传 patching；视频旁白也走这里，不传
     if qc:
         _asr2_note(log)
     qc_rows, finals, kept = [], [], []
