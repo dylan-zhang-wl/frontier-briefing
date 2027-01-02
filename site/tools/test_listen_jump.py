@@ -294,7 +294,12 @@ def synthetic(g):
 
     setup({"开场": [MO]})
     t = g["listen_at"]("brief", MO_WEB)
-    check(t == 400.0, "3. 只在开场预告里提过 → 退回要闻开头（%s，应为 400.0）" % t)
+    check(t is None, "3. 只在开场预告里提过、正文没讲 → 不放按钮（%s，应为 None；2027-01-02 起）" % t)
+    gg = g["listen_at"].__globals__                # 函数真正读的那一份（run_path 给的 g 是副本，改它不起作用）
+    on, gg["LISTEN_SKIP"] = gg["LISTEN_SKIP"], False
+    t = g["listen_at"]("brief", MO_WEB)
+    gg["LISTEN_SKIP"] = on
+    check(t == 400.0, "3b. 同上，FD_LISTEN_SKIP 关掉 → 照旧退回要闻开头（%s，应为 400.0）" % t)
 
     setup({"热点一": ["顺带一提，墨芯也在融资。"], "热点三": [MO, "墨芯近十亿元 C+ 轮融资投向推理芯片，两轮累计近二十亿元。"]})
     t = g["listen_at"]("brief", MO_WEB)
