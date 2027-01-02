@@ -649,6 +649,20 @@ jobs:
         run: echo "stage4=started" >> "$GITHUB_OUTPUT"
 
       # 名字开头"第 4–9 步"不能改：cloud/trigger/claim.py 的 STEP4_PREFIX 靠它判断第 4 步开始了没有
+      # 只在演练分支上有，不合进 main：拿出过的一期重写一遍。选题、事件卡、写稿输入、配图留着，其余产出挪到 _演练前/，不然 fd 当成做过了
+      - name: 演练：挪开那一期的稿子和成品
+        if: steps.day.outputs.write == 'true' && steps.day.outputs.resume == 'true' && steps.day.outputs.test == 'true'
+        run: |
+          D="测试版/$DAY"; K="$D/_演练前"; mkdir -p "$K/04_文稿" "$K/logs"
+          shopt -s nullglob
+          for f in "$D"/*; do
+            case "$(basename "$f")" in 01_获取|02_选题|03_事件卡|04_文稿|06_配图|logs|_演练前) ;; *) mv "$f" "$K/" ;; esac
+          done
+          for f in "$D"/04_文稿/*; do [ "$(basename "$f")" = "写稿输入.json" ] || mv "$f" "$K/04_文稿/"; done
+          for f in "$D"/logs/*; do [ "$(basename "$f")" = "fd_state.json" ] || mv "$f" "$K/logs/"; done
+          echo "挪开以后，fd 每一步的状态："
+          python cloud/release/steps_brief.py "$D"
+
       - name: 第 4–9 步：选题到改稿（claude -p）
         id: write
         if: steps.day.outputs.write == 'true'
