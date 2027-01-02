@@ -461,7 +461,7 @@
     if (/[\u3400-\u9fff]/.test(s)) {
       s = s.replace(/ +/g, NB).replace(/年\u00a0(?=\d)/g, '年 ').replace(/([至到、，；→])(\u00a0?)(?=[^\s])/g, function (m, c, sp, i) {
         return i && !/[不达]/.test(s.charAt(i - 1)) ? c + (sp ? ' ' : ZW) : m;      // “不到 10%”“达到 3 亿”不拆
-      }).replace(/(\d\u00a0?[十百千万亿]*[个名家人份台张枚次篇条块颗种款项位辆座])(?=[\u3400-\u9fff]{2})/g, '$1' + ZW);
+      }).replace(/(\d\u00a0?[十百千万亿]*[个名人份家台张枚次篇条块颗种款项位辆座])(?=[\u3400-\u9fff]{2})/g, '$1' + ZW);
     } else {
       s = s.replace(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)([a-z]*\.?) (?=\d)/g, '$1$2' + NB)
         .replace(/(\d) (?=(?:thousand|million|billion|trillion|percent|[kmb]n?)\b)/gi, '$1' + NB).replace(/\b([A-Z]{2,3}|No\.) (?=\d)/g, '$1' + NB);
