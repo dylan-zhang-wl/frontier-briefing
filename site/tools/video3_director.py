@@ -19,6 +19,9 @@
   3'. 过了只重配视频旁白（video3_build.py --stage voice，在渲染副本里，照现有配音程序和把关；只有改过的章花钱），钱记进 结果.json；
   4'. 检查改两次还不过、配音没成、钱不够：旁白整段退回第 6 步写的现行旁白，导演再按现行旁白只导画面（上面 1–5 照旧）；
   5'. 第二轮导演也能小改旁白：改了就再查、再配改过的章；第二轮的旁白没过就用第一轮那一版（不再请导演）。
+  6'. 查事实（2027-01-02 加，fd_开关.json"导演旁白查事实"，默认开；video3_narrfacts.py）：输入多给 名字核实.md、审读补的判断.md，
+      能画出来的事实.md 每条附原文；写完对一遍事件卡的原文摘录（地名机构、开场日期、限定词、审读补的判断）。判据硬的配音前交回导演改一次，
+      改坏了就用改之前那一版，其余只提醒——这一道从不影响过没过、从不让旁白退回；结果写在 结果.json 的"查事实""查事实改过"。
   这一期的 04_文稿/、05_配音/ 一律不动：导演写的旁白和配音留在 11_视频v3_导演/（终版_视频旁白.md、终版_配音/），成片音频在 11_视频v3/audio/。
 
 文件放哪：
@@ -98,6 +101,10 @@ NARR_FILES = ("审读意见.md", "审读处理.md")                       # 期�
 NAMES = "03_事件卡/名字核实.md"                                  # 第 5 步核过的中文名、头衔、机构，也写着哪些"摘录里没有，稿子不写"
 JUDGED = "审读补的判断.md"
 FACT_NOTE = "（旁白写完还要对一遍事件卡原文：按 导演说明.md 文末“旁白查事实”一节办。）"
+FACT_FIX = ("你写的旁白过了检查，只是下面几处和事件卡的原文摘录对不上。请只改这几处的旁白（改在 视频v3_分镜.json 里；动到的触发词跟着改，"
+            "别处一个字都不动），改的时候照事件卡的原文摘录，不加新的事实。只在本文件夹里读写。改完回复一句话说明改了什么。\n\n")
+FACT_FIX_LEFT = 1800          # 第一轮过了以后至少还剩这么多秒，才请导演为查事实多改一次（后面还有配音、出关键帧、第二轮，通常 15–23 分钟）；
+#                               MiMo 配音慢（01-01 用 477 秒、11-29 用 1263 秒），再多留 15 分钟
 LINEUP = "02_选题/最终选题.json"
 NARRATION = "04_文稿/视频旁白_v3.md"
 VOICE_DIR = "05_配音/视频旁白_v3"
@@ -687,6 +694,23 @@ def narration_checks(R):
     return must, soft, warn
 
 
+def narration_facts(D, R, sb):
+    """导演写的旁白对一遍事件卡原文（2027-01-02 加，video3_narrfacts.py 的四项）→ {"请改": [...], "提醒": [...]}。
+    和上面的 narration_checks 分开：那边不过会退回旧旁白，这里**从不影响过没过**。程序出错也只写成一条提醒。"""
+    def read(p):
+        try:
+            return p.read_text(encoding="utf-8")
+        except OSError:
+            return ""
+    try:
+        cards = json.loads((R / "03_事件卡/cards_写稿用.json").read_text(encoding="utf-8"))
+        review = read(D / "输入/审读意见.md") or read(R / "审读意见.md")
+        return NF.facts_report([str(c.get("narration") or "") for c in sb.get("chapters") or [] if isinstance(c, dict)],
+                               issue_date(R), cards, read(R / NAMES), review, _cut_words())
+    except Exception as e:  # noqa: BLE001  多看一道而已，绝不挡旁白
+        return {"请改": [], "提醒": ["这一道没查成（%s: %s），请人工对一遍原文" % (type(e).__name__, str(e)[:80])]}
+
+
 HOT_MUST = 2                  # 旁白归导演时：选题里 hot 的前几条必须在视频里讲到（11-09 用户定"两条热点必须出现"）
 
 
@@ -751,6 +775,10 @@ def check(D, R, orig, tag, log, narr=False, soft_ok=False):
                     buf.write("  提醒：" + w + "\n")
                 if not (must + soft):
                     buf.write("  都过了\n")
+                if facts_on():
+                    log["查事实"] = rep = narration_facts(D, R, sb)
+                    buf.write("## 三、旁白查事实（对事件卡的原文摘录；不影响过没过）\n\n")
+                    buf.write("".join("  请改：%s\n" % x for x in rep["请改"]) + "".join("  提醒：%s\n" % x for x in rep["提醒"]) or "  没有对不上的\n")
                 ok = not must and (not soft or soft_ok)
                 if ok and soft:
                     log.setdefault("提醒", []).append("旁白只差第一次补中文名，改过仍没补，放宽：%s" % "；".join(soft)[:200])
@@ -777,6 +805,42 @@ def check_or_fix(D, R, orig, tag, log, deadline, narr=False):
         log.setdefault("改错", []).append(name)
         log.setdefault("导演", {})[name] = run_claude(D, fix, min(FIX_MAX, int(deadline - time.time())), name)
         ok, sb = check(D, R, orig, name + "后", log, narr=narr, soft_ok=narr and k >= FIX_TRIES)
+    return sb
+
+
+def fix_facts(D, R, orig, sb, log, deadline, engine="gemini"):
+    """第一轮旁白过了检查、还没配音时：查事实的"请改"交回导演改一次（只一次）。没时间就不改；改坏了、超时、出任何错，原样放回改之前那一版
+    （分镜、旁白、检查结果都照旧）。所以这一道再怎么误报，也不会让旁白退回第 6 步的旧稿。返回要用的分镜。"""
+    ask = list((log.get("查事实") or {}).get("请改") or [])
+    if not ask:
+        return sb
+    rec = log["查事实改过"] = {"要改的": ask}
+    if deadline - time.time() < FACT_FIX_LEFT + (900 if engine == "mimo" else 0):
+        rec["结果"] = "没改：只剩 %d 秒，留给配音和第二轮" % (deadline - time.time())
+        return sb
+    files = (D / "视频v3_分镜.json", R / STORYBOARD, R / NARRATION, D / "检查结果.txt", D / "镜头表.md")
+    keep = {p: p.read_bytes() if p.exists() else None for p in files}
+    (D / "查事实改前_视频v3_分镜.json").write_bytes(keep[files[0]] or b"")
+    facts0 = log["查事实"]
+    try:
+        log.setdefault("导演", {})["第一轮_查事实"] = run_claude(D, FACT_FIX + "\n".join("- " + x for x in ask),
+                                                        min(FIX_MAX, int(deadline - time.time())), "第一轮_查事实")
+        ok, new = check(D, R, orig, "第一轮_查事实改后", log, narr=True, soft_ok=True)
+        more = len(log["查事实"]["请改"]) > len(ask)
+        if ok and not more:
+            rec["结果"] = "改了"
+            return new
+        why = "改后对不上的反而多了" if ok else "改后没过检查（%s）" % ("；".join(fail_reason(D))[:160] or "见 检查结果_第一轮_查事实改后.txt")
+    except Exception as e:  # noqa: BLE001  包括 Fallback（超时）：这一改可有可无，不能连累已经过了检查的旁白
+        why = "%s: %s" % (type(e).__name__, str(e)[:160])
+    for p, b in keep.items():
+        if b is not None:
+            p.write_bytes(b)
+        elif p.exists():
+            shutil.move(str(p), str(p.with_name("查事实改后没用_" + p.name)))
+    log["查事实"] = facts0
+    rec["结果"] = "没改成，用改之前那一版：%s" % why
+    say("查事实交回导演改没成，用改之前那一版：%s" % why)
     return sb
 
 
@@ -1006,6 +1070,7 @@ def read_log(D):
 def narration_back(issue, D, R, work_root, log, why):
     """旁白整段退回现行旁白：导演写的文件挪进 旁白没过/ 留底，输入换回第 6 步旁白的时间，渲染副本重拷（配音回到第 11 步那一份）。"""
     log["旁白"] = "退回现行旁白：%s" % why
+    log.pop("查事实", None)          # 说的是没用上的那份旁白
     log.setdefault("提醒", []).append("导演写的旁白没用上（%s），这一期旁白用第 6 步写的现行旁白，导演只导画面" % why)
     say("旁白退回现行旁白：%s" % why)
     keep = D / "旁白没过"
@@ -1105,6 +1170,7 @@ def direct(issue, no_new=False, budget=BUDGET, work_root=None, resume=False, nar
                     if (D / f).exists():
                         shutil.copy2(D / f, D / ("第一轮_" + f))
                 sb = check_or_fix(D, R, orig, "第一轮", log, deadline, narr=True)
+                sb = fix_facts(D, R, orig, sb, log, deadline, engine)          # 2027-01-02：配音前改，不多花配音钱
                 save()
                 voice_narration(R, D, "第一轮", log, voice_budget, engine, deadline)
                 shutil.copy2(D / "视频v3_分镜.json", D / "第一轮终_视频v3_分镜.json")

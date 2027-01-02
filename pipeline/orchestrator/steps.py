@@ -1738,6 +1738,15 @@ class Video(Step):
                         "%s/结果.json 的 配音花费美元（各次 usage.json 的 合计.其中本次新花费美元）" % DIRECTOR_DIR,
                         "" if res.get("旁白") == "导演写" else "导演写的旁白最后没用上（%s），钱照记" % res.get("旁白"))
         out["提醒"] += [x for x in res.get("提醒") or [] if "旁白" in x or "复听" in x][:3]
+        facts = res.get("查事实")            # 2027-01-02：导演旁白查事实（开关关着时结果里没有这一项，这里什么都不多写）
+        if isinstance(facts, dict) and res.get("旁白") == "导演写" and res.get("状态") == "用导演版":
+            ask, warn = [list(facts.get(k) or []) for k in ("请改", "提醒")]
+            out["附加"]["旁白查事实"] = {"没改掉的": len(ask), "提醒": len(warn), "条": ask + warn}
+            fixed = res.get("查事实改过")
+            if isinstance(fixed, dict):
+                out["附加"]["旁白查事实"]["交回导演改过"] = fixed
+                out["提醒"].append("旁白查事实：有 %d 处交回导演改，%s" % (len(fixed.get("要改的") or []), fixed.get("结果") or "没写结果"))
+            out["提醒"] += ["旁白查事实（请对一下原文）：" + x for x in (ask + warn)[:8]]
         return out
 
     def director(self, c):

@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(ROOT / "pipeline")]
-from orchestrator import common, runner, steps  # noqa: E402
+from orchestrator import common, runner, selfcheck, steps  # noqa: E402
 import video3_director as DR  # noqa: E402
 import video3_storyboard as SB  # noqa: E402
 from test_video3_narrfacts import REVIEW, card  # noqa: E402
@@ -107,6 +108,124 @@ class Wired(unittest.TestCase):
         self.assertNotIn("输入/名字核实.md", x)
         self.assertNotIn("输入/审读补的判断.md", x)
 
+    # ---- 检查
+    def run_check(self, v, sb=STORY, must=()):
+        R = self.issue
+        self.D.mkdir(exist_ok=True)
+        (self.D / "输入").mkdir(exist_ok=True)
+        (self.D / "视频v3_分镜.json").write_text(json.dumps(sb, ensure_ascii=False), encoding="utf-8")
+        log = {}
+        ok_proc = mock.Mock(returncode=0, stdout="分镜检查过了", stderr="")
+        with switch_env(v), mock.patch.object(DR.subprocess, "run", return_value=ok_proc), \
+                mock.patch.object(DR, "narration_checks", return_value=(list(must), [], [])):
+            ok, _sb = DR.check(self.D, R, STORY, "第一轮", log, narr=True)
+        return ok, log, (self.D / "检查结果.txt").read_text(encoding="utf-8")
+
+    def test_check_never_fails_on_facts(self):
+        ok, log, txt = self.run_check(None)
+        self.assertTrue(ok)                                     # 查事实不影响"过没过"：绝不因为它退回旧旁白
+        self.assertEqual(len(log["查事实"]["请改"]), 2, log)      # 开场日期＋名字核实写明的"巴西"
+        self.assertIn("请改：开场", txt)
+        self.assertFalse(self.run_check(None, must=["数字不对"])[0])
+
+    def test_check_off_same_as_before(self):
+        ok, log, txt = self.run_check("off")
+        self.assertTrue(ok)
+        self.assertNotIn("查事实", log)
+        self.assertNotIn("查事实", txt)
+        self.assertEqual(txt.count("## "), 2)
+
+    def test_check_program_error_is_only_a_reminder(self):
+        with mock.patch.object(DR.NF, "facts_report", side_effect=RuntimeError("炸了")):
+            ok, log, _ = self.run_check(None)
+        self.assertTrue(ok)
+        self.assertEqual(log["查事实"]["请改"], [])
+        self.assertIn("没查成", log["查事实"]["提醒"][0])
+
+    # ---- 交回导演改一次
+    def fix(self, after, left=2400, boom=None, passes=True, engine="gemini"):
+        """after：导演改完写出来的分镜；passes：改完过不过检查。返回 (用的分镜, log, 请了几次导演)。"""
+        R, calls = self.issue, []
+        ok, log, _ = self.run_check(None)
+        before = (self.D / "检查结果.txt").read_text(encoding="utf-8")
+
+        def claude(D, prompt, timeout, tag):
+            calls.append((tag, prompt))
+            if boom:
+                raise boom
+            (D / "视频v3_分镜.json").write_text(json.dumps(after, ensure_ascii=False), encoding="utf-8")
+            return {"秒": 1}
+        proc = mock.Mock(returncode=0 if passes else 1, stdout="", stderr="")
+        with switch_env(None), mock.patch.object(DR, "run_claude", claude), mock.patch.object(DR.subprocess, "run", return_value=proc), \
+                mock.patch.object(DR, "narration_checks", return_value=([], [], [])):
+            sb = DR.fix_facts(self.D, R, STORY, json.loads(json.dumps(STORY)), log, time.time() + left, engine)
+        self.before = before
+        return sb, log, calls
+
+    def good(self):
+        x = json.loads(json.dumps(STORY))
+        x["chapters"][0]["narration"] = "12 月 9 日。一句警告来自华盛顿。"
+        x["chapters"][1]["narration"] = "这家公司的数据中心，贷款推迟了。"
+        return x
+
+    def test_fix_once_and_used(self):
+        sb, log, calls = self.fix(self.good())
+        self.assertEqual(len(calls), 1)
+        self.assertIn("巴西", calls[0][1])                        # 要改哪几处直接写在话里
+        self.assertEqual(sb["chapters"][0]["narration"], "12 月 9 日。一句警告来自华盛顿。")
+        self.assertEqual(log["查事实"]["请改"], [])
+        self.assertEqual(log["查事实改过"]["结果"], "改了")
+
+    def same_as_before(self, sb, log):
+        self.assertEqual(sb, STORY)
+        self.assertEqual(json.loads((self.D / "视频v3_分镜.json").read_text(encoding="utf-8")), STORY)
+        self.assertEqual(json.loads((self.issue / DR.STORYBOARD).read_text(encoding="utf-8")), STORY)
+        self.assertEqual((self.D / "检查结果.txt").read_text(encoding="utf-8"), self.before)
+        self.assertEqual(len(log["查事实"]["请改"]), 2)
+
+    def test_fix_broken_goes_back_one_version(self):
+        sb, log, _ = self.fix(self.good(), passes=False)
+        self.same_as_before(sb, log)
+        self.assertIn("改之前", log["查事实改过"]["结果"])
+
+    def test_fix_claude_error_goes_back_one_version(self):
+        for e in (DR.Fallback("claude 超时"), RuntimeError("别的错")):
+            sb, log, _ = self.fix(self.good(), boom=e)
+            self.same_as_before(sb, log)
+
+    def test_fix_skipped_without_time(self):
+        for left, engine in ((600, "gemini"), (2400, "mimo")):          # 小米配音慢，要多留 15 分钟
+            sb, log, calls = self.fix(self.good(), left=left, engine=engine)
+            self.assertEqual(calls, [])
+            self.same_as_before(sb, log)
+
+    def test_fix_not_called_when_clean_or_off(self):
+        for log in ({"查事实": {"请改": [], "提醒": ["x"]}}, {}):
+            with mock.patch.object(DR, "run_claude", side_effect=AssertionError("不该请导演")):
+                self.assertIs(DR.fix_facts(self.D, self.issue, STORY, STORY, log, 9e12), STORY)
+        self.assertNotIn("查事实改过", log)
+
+    def test_direct_order_and_prompt(self):
+        """第一轮：写 → 检查 → 查事实改一次 → 配音。开关关着时给导演的那句话和以前一字不差。"""
+        (self.issue / "11_视频v3").mkdir()
+        (self.issue / DR.MEDIA).write_text(json.dumps(self.media), encoding="utf-8")
+        for v, want in ((None, DR.P1 + DR.NARR_NOTE + DR.FACT_NOTE), ("off", DR.P1 + DR.NARR_NOTE)):
+            seen = []
+            with switch_env(v), mock.patch.object(DR, "run_claude", side_effect=lambda D, p, t, tag: seen.append(p) or {}), \
+                    mock.patch.object(DR, "check_or_fix", side_effect=lambda *a, **k: seen.append("检查") or STORY), \
+                    mock.patch.object(DR, "fix_facts", side_effect=lambda *a, **k: seen.append("查事实") or STORY), \
+                    mock.patch.object(DR, "voice_narration", side_effect=KeyboardInterrupt):        # 到配音就停
+                with self.assertRaises(KeyboardInterrupt):
+                    DR.direct(self.issue, work_root=self.issue.parent / "组装", narration=True, voice_budget=0.1)
+            self.assertEqual(seen, [want, "检查", "查事实"])
+
+    def test_narration_back_drops_report(self):
+        log = {"查事实": {"请改": ["a"], "提醒": []}, "查事实改过": {"结果": "改了"}}
+        (self.D / "输入").mkdir(parents=True)
+        with mock.patch.object(DR, "copy_issue"):
+            DR.narration_back(self.issue, self.D, self.issue, self.issue, log, "没过")
+        self.assertNotIn("查事实", log)                          # 旁白都退回旧稿了，这几条说的是没用上的旁白
+
 
 class Switch(unittest.TestCase):
     def read(self, env, file):
@@ -139,6 +258,45 @@ class Switch(unittest.TestCase):
         self.assertIn("=导演旁白查事实=", on)
         self.assertIn("=导演旁白查事实=关", off)
         self.assertEqual(runner.diff_inputs({}, {"导演旁白查事实": ""}), [])        # 往期没有这一项：不重做
+
+
+class Report(unittest.TestCase):
+    """第 14 步的提醒、附加，和自检.md。"""
+    RES = {"状态": "用导演版", "旁白": "导演写", "查事实": {"请改": ["开场日期"], "提醒": ["地名“巴西”", "限定词"]},
+           "查事实改过": {"要改的": ["开场日期"], "结果": "改坏了，用改之前那一版"}}
+
+    def rec(self, **k):
+        return steps.Video().narration_record(SimpleNamespace(), dict(self.RES, **k), 0)
+
+    def test_step14_reminder(self):
+        r = self.rec()
+        rows = [x for x in r["提醒"] if "查事实" in x]
+        self.assertEqual(len(rows), 4, r)                        # 改过没改过一条，剩下的三条逐条写
+        self.assertIn("用改之前那一版", rows[0])
+        self.assertIn("巴西", "".join(rows))
+        self.assertEqual(r["附加"]["旁白查事实"]["没改掉的"], 1)
+        self.assertEqual(r["附加"]["旁白查事实"]["提醒"], 2)
+
+    def test_not_used_narration_says_nothing(self):
+        for k in ({"旁白": "退回现行旁白：x"}, {"状态": "退回"}):
+            r = self.rec(**k)
+            self.assertNotIn("旁白查事实", r["附加"])
+            self.assertFalse([x for x in r["提醒"] if "查事实" in x])
+
+    def test_switch_off_same_record(self):
+        res = {k: v for k, v in self.RES.items() if not k.startswith("查事实")}
+        self.assertEqual(steps.Video().narration_record(SimpleNamespace(), res, 0), {"附加": {"旁白": "导演写"}, "提醒": []})
+
+    def test_selfcheck_line(self):
+        self.assertEqual(selfcheck.facts_line({"视频导演": {"结果": "用导演版"}}), "")
+        self.assertEqual(selfcheck.facts_line({"视频导演": "不做（关）"}), "")
+        line = selfcheck.facts_line({"视频导演": self.rec()["附加"]})
+        self.assertIn("3 处", line)
+        self.assertIn("巴西", line)
+        self.assertIn("0 处", selfcheck.facts_line({"视频导演": {"旁白查事实": {"没改掉的": 0, "提醒": 0, "条": []}}}))
+
+    def test_review_guide_mentions_it(self):
+        self.assertIn("旁白查事实", (ROOT / "文档/方案/每日审片.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
