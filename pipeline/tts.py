@@ -934,11 +934,25 @@ def slow_only_switch():
     return os.environ.get("FD_MIMO_SLOW_ONLY", "on").strip().lower() not in Q._OFF
 
 
-def tempo_decision(rate, target, st=None, slow_only=False):
+TONE_RATE_WORDS = ("serious and concerned",)      # 语速系数靠不住、不为它白白重录的语气（只有小米单人播客）
+TONE_RATE_TRIES = 1                               # 这种语气只因语速，一段最多再录几次（别的语气和别处：和音高、音色共用"最多再录"，时间宽时 4 次）
+
+
+def tone_rate_switch():
+    """小米单人播客里 serious and concerned 的段落，语速判重录放宽、最多再录 1 次（2027-01-02 加）：环境变量 FD_MIMO_TONE_RATE，没写按开，写 off 和以前一样。
+    依据：色板给它的系数 0.92（该比平常慢 8%）是 12-28 用 3 条二十来秒的短稿量的；整段的稿子量下来并不慢——01-01 那期两段是参考语速的 0.97、1.00 倍，
+    同期别的语气约 0.98；01-01 晚试录三段 1.08–1.11，别的语气约 1.03。拿 0.92 当及格线，这种段落一开口就像"快了 19%"，重录几次还是一样快
+    （两段各白录 4 次），还因为"语速不合格"不能当补句子的底条。0.92 照旧当后期放慢的目标：听着该慢一点的不变，只是不再为它重录。"""
+    return os.environ.get("FD_MIMO_TONE_RATE", "on").strip().lower() not in Q._OFF
+
+
+def tempo_decision(rate, target, st=None, slow_only=False, plain=None):
     """语速微调：rate（这一块／一轮的字／秒）和 target（参考 × 色板语速系数）比。返回 {"相差", "处理", "变速倍数"}：
     差在"不动以内"（6%）→ 不动；在"后期调以内"（12%）→ 后期变速（atempo，不改音高）调到差"调到以内"（3%），最多调"最多调"（8%）；
     再多 → "重录"（调用方按音高、音色把关同样的规矩再录，共用最多再录和预算；录不了就用最接近的一条，再按上限变速）。
-    slow_only（2027-01-02 加，只有单人播客、视频旁白用小米时给）：念得比目标慢的不加快，只有念快了才放慢。慢过 12% 照旧重录，录到头还慢也不加快。"""
+    slow_only（2027-01-02 加，只有单人播客、视频旁白用小米时给）：念得比目标慢的不加快，只有念快了才放慢。慢过 12% 照旧重录，录到头还慢也不加快。
+    plain（2027-01-02 加，只有小米单人播客的 TONE_RATE_WORDS 给）：不乘语气系数的参考语速。离目标超过 12%、离它没超过的，不判重录，
+    只在后期调；倍数、相差照旧按目标算，和以前一样。"""
     st = st or tempo_settings()
     if not rate or not target:
         return {"相差": None, "处理": "不判", "变速倍数": 1.0}
@@ -950,8 +964,10 @@ def tempo_decision(rate, target, st=None, slow_only=False):
     f = float(min(1 + st["最多调"], max(1 - st["最多调"], want)))
     if slow_only and f > 1:
         return dict(out, 处理="不动" if abs(d) <= st["后期调以内"] else "重录", 变速倍数=1.0, 说明="小米只放慢、不加快")
-    return dict(out, 处理="后期调" if abs(d) <= st["后期调以内"] else "重录", 变速倍数=round(f, 4),
-                调后相差=round(rate * f / target - 1, 4))
+    near = abs(d) <= st["后期调以内"]
+    spare = not near and bool(plain) and abs(rate / plain - 1) <= st["后期调以内"]
+    return dict(out, 处理="后期调" if near or spare else "重录", 变速倍数=round(f, 4), 调后相差=round(rate * f / target - 1, 4),
+                **({"说明": f"离平常的语速（{plain:g} 字／秒）只差 {rate / plain - 1:+.1%}，不重录，只在后期调"} if spare else {}))
 
 
 def backup_tempo_for(cfg, profile=None):
@@ -1159,6 +1175,7 @@ class _Taker:
     weights = None                        # 各块估计几秒（make_episode 写）；没写就当一样长
     until = None                          # 这一块的补录最晚补到整步的第几秒（_begin）；None＝不按段分
     cap = 0                               # 同一句的同一个英文名连着几次没念准就停；0＝不限（周日对谈、整段一次合成）
+    rate_tries = None                     # 只因语速，这一段最多再录几次；None＝不另外限（和音高、音色共用"最多再录"）。make_episode 每段写
     solo = False                          # 是不是小米录的单人播客（make_episode 写）；周日对谈、视频旁白、谷歌都是 False，只管它的几样规矩对别处不起作用
 
     def _early(self):
@@ -1556,8 +1573,8 @@ class _Taker:
                 elif timbre_failed(b):
                     why = "为音色再录"
                     self.log(f"    {b['音色'].get('说明', '音色不像')}")
-                elif rate_failed(b):
-                    why = "为语速再录"
+                elif rate_failed(b) and (self.rate_tries is None or Q.needs_listen(b["qc"]) or info.get("为语速再录", 0) < self.rate_tries):
+                    why = "为语速再录"           # 还念错、漏念了的不算"只因语速"，次数照旧；到次数了接着看下面英文读音那条
                     self.log(f"    语速和目标差 {b['语速判']['相差']:+.1%}（超过 12%）：为语速重录")
                 elif (self._early() and b["qc"].get("需重录") and not Q.needs_listen(b["qc"]) and not Q.rare_only(b["qc"])
                       and not self._given_up(block, text, b["qc"])
@@ -1727,7 +1744,7 @@ def _resolve_ref(pitch_ref, cfg, rate_ref=None):
     return {"音高Hz": float(pitch_ref), "语速": rate_ref, "来自": "调用时给的"}
 
 
-def _pitch_measure(ref, gate, chk=None, rate_target=None, text=None, slow_only=False):
+def _pitch_measure(ref, gate, chk=None, rate_target=None, text=None, slow_only=False, plain=None):
     """每一条配完要量的：音高（有参考才量）、音色（有音色把关才量，用原始块）、语速（第十轮：给了 rate_target 才量，
     字数 ÷ 去首尾静音秒数，和目标比，见 tempo_decision）。都没有就返回 None。"""
     has_pitch = bool(ref and ref.get("音高Hz"))
@@ -1743,7 +1760,7 @@ def _pitch_measure(ref, gate, chk=None, rate_target=None, text=None, slow_only=F
             out["音色"] = chk.segment(tk["raw"])
         if rate_target:
             secs = trimmed_seconds(tk["raw"])
-            out["语速判"] = tempo_decision(Q.speech_rate(spoken(text), secs), rate_target, slow_only=slow_only)
+            out["语速判"] = tempo_decision(Q.speech_rate(spoken(text), secs), rate_target, slow_only=slow_only, plain=plain)
         return out
     return m
 
@@ -2163,9 +2180,12 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
         if tempo:
             rref = ref if (ref and ref.get("语速")) else (Q.reference_for(ccfg) or {})
             rate_target = round(rref["语速"] * rate_coef(ch), 3) if rref.get("语速") else None
+        easy = taker.solo and bool(host and rate_target) and styles[ch["section"]][1]["情绪词"] in TONE_RATE_WORDS and tone_rate_switch()
+        taker.rate_tries = TONE_RATE_TRIES if easy else None
         takes, best, info = taker.series(ccfg, ch["text"], ch["est_seconds"], tag, ch["index"] + 1,
                                          _pitch_measure(ref, gate, chk, rate_target, ch["text"],
-                                                        slow_only=cfg.engine == "mimo" and slow_only_switch()))
+                                                        slow_only=cfg.engine == "mimo" and slow_only_switch(),
+                                                        plain=rref["语速"] if easy else None))
         if Q.needs_listen(best["qc"]):
             log(f"    ⚠ {tag} 重录后仍不理想，先用第{best['take']}条，需人工复听")
         # 后期：转 24k 单声道（语速微调时同时变速）→ 去首尾静音 →（句子级找平）→ 统一响度

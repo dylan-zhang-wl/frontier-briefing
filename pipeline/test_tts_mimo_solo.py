@@ -35,7 +35,7 @@ def qc(latin=0, zh=0, unsure=0, units=0, lost=0, misheard=0):
 
 def take(n, dev=0.0, over=False, rate=None, timbre="通过", **kw):
     return {"take": n, "qc": qc(**kw), "音高": {"偏差半音": dev, "超出": over}, "音色": {"判定": timbre, "相似度": 0.8},
-            "语速判": {"处理": rate or "不动"}}
+            "语速判": {"处理": rate or "不动", "相差": 0.18 if rate else 0.0}}
 
 
 def solo_taker(solo=True):
@@ -137,6 +137,107 @@ class ZhFirst(unittest.TestCase):
         """FD_QC_PICK_FACTS=off 还是退回 12-12 以前：只比音高。"""
         ts = [take(1, 0.1, zh=2), take(2, 1.0, zh=1)]
         self.assertEqual((self.pick(ts), self.pick(ts, "off"), self.pick(ts, "off", solo=False)), (2, 1, 1))
+
+
+SERIOUS, CALM, UPBEAT = "serious and concerned", "calm and steady", "gently upbeat"
+ST = tts.TEMPO_DEFAULTS
+
+
+class ToneRateRule(unittest.TestCase):
+    """serious and concerned：色板写它比平常慢 8%（目标 4.48 × 0.92 ＝ 4.122），整段录出来并不慢。"""
+
+    def test_slowed_down_as_before_but_not_retaken(self):
+        """01-01 晚试录热点二两段的中位 4.89、4.90 字／秒，比目标快 19%：以前判重录；现在只在后期放慢，倍数和以前一样。"""
+        for rate in (4.702, 4.893, 4.996):
+            old, new = tts.tempo_decision(rate, 4.122, ST, slow_only=True), tts.tempo_decision(rate, 4.122, ST, slow_only=True, plain=4.48)
+            self.assertEqual((old["处理"], new["处理"]), ("重录", "后期调"))
+            self.assertEqual({k: v for k, v in old.items() if k != "处理"}, {k: v for k, v in new.items() if k not in ("处理", "说明")})
+            self.assertIn("不重录", new["说明"])
+
+    def test_really_off_is_still_retaken(self):
+        """比平常的语速也快过（慢过）12%：照旧重录。"""
+        for rate in (5.1, 6.1, 3.5):
+            self.assertEqual(tts.tempo_decision(rate, 4.122, ST, slow_only=True, plain=4.48), tts.tempo_decision(rate, 4.122, ST, slow_only=True))
+            self.assertTrue(tts.rate_failed({"语速判": tts.tempo_decision(rate, 4.122, ST, slow_only=True, plain=4.48)}))
+
+    def test_never_stricter(self):
+        """只会少重录，不会多：原来在目标 12% 以内的，一个不变。"""
+        for k in range(363, 462, 3):
+            self.assertEqual(tts.tempo_decision(k / 100, 4.122, ST, slow_only=True, plain=4.48), tts.tempo_decision(k / 100, 4.122, ST, slow_only=True))
+
+
+class ToneRateEpisode(unittest.TestCase):
+    """整条路：谁少录、谁不变。假引擎每条都一样快。"""
+
+    def go(self, word, rate, env="on", engine="mimo", **kw):
+        n = len(Q.tokens(tts.spoken(tts.plan_chunks(tts.parse_script(MD), tts.CHUNK_MAX)[0]["text"])))
+        secs = n / rate
+
+        class Engine:
+            def synthesize(self_, text, *a, **k):
+                x = 0.1 * T.np.sin(T.np.arange(int((secs - 0.23) * T.SR)) * 0.05)          # 去首尾静音时两头共留 0.23 秒
+                x = T.np.concatenate([T.np.zeros(int(0.3 * T.SR)), x, T.np.zeros(int(0.3 * T.SR))])
+                return T.wav_bytes(x), {"engine": engine, "seconds_audio": round(secs, 2), "seconds_wall": 0.0, "cost_usd": 0.0, "finish_reason": "STOP"}
+        p = tts.load_profile()
+        cfg = (tts.VoiceConfig("mimo", model=p["备用声音"]["模型"], clone_ref=str(tts.PIPE.parent / p["备用声音"]["参考音"])) if engine == "mimo"
+               else tts.VoiceConfig("gemini", voice=p["主声音"]["声音ID"]))
+        kw = {"patching": True, **kw}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tts, "CACHE", Path(d)), mock.patch.object(tts, "_engine", lambda c: Engine()), \
+                mock.patch.object(tts, "prune_cache", lambda: None), mock.patch.object(tts, "STARTED", tts.time.monotonic()), \
+                mock.patch.dict(os.environ, {"FD_MIMO_TONE_RATE": env, "FD_SENTENCE_PATCH": "off"}):
+            r = tts.make_episode(MD, cfg, Path(d) / "out", qc=False, timbre=False, tempo=True, palette=True, style_map={"开场": word},
+                                 ledger=tts.Ledger(9), log=lambda *_: None, **kw)["qc"][0]
+        return r["共录几条"], r["语速微调"]["用了变速"], r["语速微调"]["处理"]
+
+    def test_no_useless_retakes(self):
+        """4.9 字／秒：以前再录 4 次、每次一样快；现在一次不录，照样放慢 8%。"""
+        self.assertEqual(self.go(SERIOUS, 4.9), (1, 0.92, "后期调"))
+        self.assertEqual(self.go(SERIOUS, 4.9, env="off"), (1 + Q.MIMO_RETAKES, 0.92, "重录"))
+
+    def test_far_off_once(self):
+        """5.3 字／秒，比平常也快 18%：再试一次，还这样就不再试。"""
+        self.assertEqual(self.go(SERIOUS, 5.3), (2, 0.92, "重录"))
+        self.assertEqual(self.go(SERIOUS, 5.3, env="off")[0], 1 + Q.MIMO_RETAKES)
+
+    def test_other_tones_unchanged(self):
+        for word in (CALM, UPBEAT):
+            self.assertEqual(self.go(word, 5.3), self.go(word, 5.3, env="off"))
+            self.assertEqual(self.go(word, 5.3)[0], 1 + Q.MIMO_RETAKES)
+
+    def test_video_and_google_unchanged(self):
+        self.assertEqual(self.go(SERIOUS, 4.9, patching=False), self.go(SERIOUS, 4.9, env="off", patching=False))
+        self.assertEqual(self.go(SERIOUS, 5.3, engine="gemini"), self.go(SERIOUS, 5.3, env="off", engine="gemini"))
+        self.assertGreater(self.go(SERIOUS, 4.9, patching=False)[0], 1)
+
+
+class ToneRateSeries(unittest.TestCase):
+    """只因语速才少录：漏念、音高、音色、英文名的重录次数照旧。"""
+
+    def go(self, tries, first=None, **fault):
+        """每条都语速不合格，再带上 fault 里的毛病；first：第 1 条单独给。"""
+        tk = solo_taker()
+        tk.mimo, tk.total, tk.rate_tries, tk.patching = True, 1, tries, False
+        tk.one = lambda cfg, text, est, t, *a, **k: take(t + 1, rate="重录", **(first if first and t == 0 else fault))
+        with mock.patch.object(tts, "STARTED", tts.time.monotonic()):
+            takes, _, info = tk.series(tts.VoiceConfig("mimo"), "甲。", 10.0, "块1", 1, measure=lambda x: {})
+        return len(takes), {k: v for k, v in info.items() if v and k.startswith("为")}
+
+    def test_counts(self):
+        n = Q.MIMO_RETAKES
+        self.assertEqual(self.go(None), (1 + n, {"为语速再录": n}))                                    # 以前
+        self.assertEqual(self.go(1), (2, {"为语速再录": 1}))
+
+    def test_other_faults_as_before(self):
+        """音高超线、音色不像、漏念一大段（多半正是它让语速变快）、中文念错：一次不少。"""
+        for fault in (dict(over=True, dev=2.0), dict(timbre="重录"), dict(lost=30), dict(zh=1)):
+            self.assertEqual(self.go(1, **fault), self.go(None, **fault))
+            self.assertGreater(self.go(1, **fault)[0], 2)
+
+    def test_names_take_over(self):
+        """语速那一次用完了，音高合适的那条还有常见英文名没念准：剩下的次数照老规矩留给英文名，总数和以前一样。"""
+        first = dict(over=True, dev=2.0)
+        self.assertEqual(self.go(None, first, latin=1), (5, {"为音高再录": 1, "为语速再录": 3}))
+        self.assertEqual(self.go(1, first, latin=1), (5, {"为音高再录": 1, "为语速再录": 1, "为英文读音再录": 2}))
 
 
 del BASE                # 只借假引擎，别把那边的测试再跑一遍
