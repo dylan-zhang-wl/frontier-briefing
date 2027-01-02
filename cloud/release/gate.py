@@ -257,9 +257,9 @@ def edition_of(day):
 
 
 def parse_stamp(s):
-    """fd 记的时间："2026-11-08 05:42:31 GMT"。"""
+    """fd 记的时间："2026-11-08 05:42:31 GMT"；云端的机器写的是 UTC，两种都认（同一个钟点）。别的时区不认，按对不上处理。"""
     try:
-        return datetime.strptime(str(s).replace(" GMT", ""), "%Y-%m-%d %H:%M:%S")
+        return datetime.strptime(re.sub(r"\s+(GMT|UTC)$", "", str(s).strip()), "%Y-%m-%d %H:%M:%S")
     except ValueError:
         return None
 

@@ -184,6 +184,21 @@ class GateTest(unittest.TestCase):
         wj(self.root / "月度账本" / "2026-11.json", {"上限美元（Gemini 配音）": 8.0, "条目": [{"服务": "Gemini", "美元": 8.2}]})
         self.assertEqual(self.failed(self.judge()), [8])
 
+    def test_8_云端的时间写UTC也对得上配音那次运行(self):
+        """2027-01-02：云端记的时间带 UTC，对不上是哪次跑的，预算一直按默认 0.6 判；谷歌整期接应那天会误拦。"""
+        def utc(d):
+            for r in list(d["运行记录"]) + list(d["步骤"].values()):
+                for k in ("开始", "结束"):
+                    if r.get(k):
+                        r[k] = str(r[k]).replace(" GMT", " UTC")
+            d["运行记录"][1]["命令"] = "fd run --date %s --budget-usd 1.2" % GOOD_DAY
+        edit_json(self.state, utc)
+        edit_json(self.issue / "花费.json", lambda d: d["合计美元"].update({"Gemini": 0.9}))
+        res = self.judge()
+        self.assertTrue(res["放行"], self.failed(res))
+        edit_json(self.issue / "花费.json", lambda d: d["合计美元"].update({"Gemini": 1.21}))
+        self.assertEqual(self.failed(self.judge()), [8])
+
     def test_8_没有月度账本(self):
         (self.root / "月度账本" / "2026-11.json").rename(self.root / "月度账本" / "旧.json")
         self.assertEqual(self.failed(self.judge()), [8])
