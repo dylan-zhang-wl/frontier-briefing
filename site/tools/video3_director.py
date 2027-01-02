@@ -103,8 +103,7 @@ JUDGED = "审读补的判断.md"
 FACT_NOTE = "（旁白写完还要对一遍事件卡原文：按 导演说明.md 文末“旁白查事实”一节办。）"
 FACT_FIX = ("你写的旁白过了检查，只是下面几处和事件卡的原文摘录对不上。请只改这几处的旁白（改在 视频v3_分镜.json 里；动到的触发词跟着改，"
             "别处一个字都不动），改的时候照事件卡的原文摘录，不加新的事实。只在本文件夹里读写。改完回复一句话说明改了什么。\n\n")
-FACT_FIX_LEFT = 1800          # 第一轮过了以后至少还剩这么多秒，才请导演为查事实多改一次（后面还有配音、出关键帧、第二轮，通常 15–23 分钟）；
-#                               MiMo 配音慢（01-01 用 477 秒、11-29 用 1263 秒），再多留 15 分钟
+FACT_FIX_MAX = 240            # 为查事实多改这一次最多几秒（只动一两句；12-30 到 01-01 实测交回改错一次 26–53 秒）
 LINEUP = "02_选题/最终选题.json"
 NARRATION = "04_文稿/视频旁白_v3.md"
 VOICE_DIR = "05_配音/视频旁白_v3"
@@ -808,14 +807,20 @@ def check_or_fix(D, R, orig, tag, log, deadline, narr=False):
     return sb
 
 
+def fix_facts_need(engine):
+    """请导演为查事实多改一次，总预算至少还要剩多少秒：改（FACT_FIX_MAX）＋再查一遍（60）＋后面的配音（按上限算）＋组装画图（400）＋第二轮开始前
+    那道线（MIN_LEFT_FOR_ROUND2）。按最慢的算，这一改就不会把后面挤到超时——超时是整个导演版作废，比这几处错严重得多。"""
+    return FACT_FIX_MAX + 60 + (VOICE_MAX_MIMO if engine == "mimo" else VOICE_MAX) + 400 + MIN_LEFT_FOR_ROUND2
+
+
 def fix_facts(D, R, orig, sb, log, deadline, engine="gemini"):
     """第一轮旁白过了检查、还没配音时：查事实的"请改"交回导演改一次（只一次）。没时间就不改；改坏了、超时、出任何错，原样放回改之前那一版
-    （分镜、旁白、检查结果都照旧）。所以这一道再怎么误报，也不会让旁白退回第 6 步的旧稿。返回要用的分镜。"""
+    （分镜、旁白、检查结果都照旧）。所以这一道误报再多，最多白花几分钟，不会让旁白退回第 6 步的旧稿。返回要用的分镜。"""
     ask = list((log.get("查事实") or {}).get("请改") or [])
     if not ask:
         return sb
     rec = log["查事实改过"] = {"要改的": ask}
-    if deadline - time.time() < FACT_FIX_LEFT + (900 if engine == "mimo" else 0):
+    if deadline - time.time() < fix_facts_need(engine):
         rec["结果"] = "没改：只剩 %d 秒，留给配音和第二轮" % (deadline - time.time())
         return sb
     files = (D / "视频v3_分镜.json", R / STORYBOARD, R / NARRATION, D / "检查结果.txt", D / "镜头表.md")
@@ -824,7 +829,7 @@ def fix_facts(D, R, orig, sb, log, deadline, engine="gemini"):
     facts0 = log["查事实"]
     try:
         log.setdefault("导演", {})["第一轮_查事实"] = run_claude(D, FACT_FIX + "\n".join("- " + x for x in ask),
-                                                        min(FIX_MAX, int(deadline - time.time())), "第一轮_查事实")
+                                                        FACT_FIX_MAX, "第一轮_查事实")
         ok, new = check(D, R, orig, "第一轮_查事实改后", log, narr=True, soft_ok=True)
         more = len(log["查事实"]["请改"]) > len(ask)
         if ok and not more:

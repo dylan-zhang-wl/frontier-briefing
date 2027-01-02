@@ -143,7 +143,7 @@ class Wired(unittest.TestCase):
         self.assertIn("没查成", log["查事实"]["提醒"][0])
 
     # ---- 交回导演改一次
-    def fix(self, after, left=2400, boom=None, passes=True, engine="gemini"):
+    def fix(self, after, left=2500, boom=None, passes=True, engine="gemini"):
         """after：导演改完写出来的分镜；passes：改完过不过检查。返回 (用的分镜, log, 请了几次导演)。"""
         R, calls = self.issue, []
         ok, log, _ = self.run_check(None)
@@ -194,10 +194,16 @@ class Wired(unittest.TestCase):
             self.same_as_before(sb, log)
 
     def test_fix_skipped_without_time(self):
-        for left, engine in ((600, "gemini"), (2400, "mimo")):          # 小米配音慢，要多留 15 分钟
-            sb, log, calls = self.fix(self.good(), left=left, engine=engine)
+        for engine, budget in (("gemini", 2700), ("mimo", 3900)):          # 小米配音慢，要多留；总预算第 14 步也给得多
+            need = DR.fix_facts_need(engine)
+            sb, log, calls = self.fix(self.good(), left=need - 5, engine=engine)
             self.assertEqual(calls, [])
             self.same_as_before(sb, log)
+            self.assertEqual(len(self.fix(self.good(), left=need + 5, engine=engine)[2]), 1)
+            # 改满、查满，配音也用满上限，第二轮开始前那道线还过得去；平常第一轮 5–6 分钟写完，用得上这一改
+            voice = DR.VOICE_MAX_MIMO if engine == "mimo" else DR.VOICE_MAX
+            self.assertGreaterEqual(need - DR.FACT_FIX_MAX - 60 - voice, DR.MIN_LEFT_FOR_ROUND2)
+            self.assertLess(need, budget - 400)
 
     def test_fix_not_called_when_clean_or_off(self):
         for log in ({"查事实": {"请改": [], "提醒": ["x"]}}, {}):
@@ -214,7 +220,8 @@ class Wired(unittest.TestCase):
             with switch_env(v), mock.patch.object(DR, "run_claude", side_effect=lambda D, p, t, tag: seen.append(p) or {}), \
                     mock.patch.object(DR, "check_or_fix", side_effect=lambda *a, **k: seen.append("检查") or STORY), \
                     mock.patch.object(DR, "fix_facts", side_effect=lambda *a, **k: seen.append("查事实") or STORY), \
-                    mock.patch.object(DR, "voice_narration", side_effect=KeyboardInterrupt):        # 到配音就停
+                    mock.patch.object(DR, "stash", side_effect=lambda p, w: shutil.rmtree(p)), \
+                    mock.patch.object(DR, "voice_narration", side_effect=KeyboardInterrupt):        # 到配音就停；旧文件夹不往废纸篓放
                 with self.assertRaises(KeyboardInterrupt):
                     DR.direct(self.issue, work_root=self.issue.parent / "组装", narration=True, voice_budget=0.1)
             self.assertEqual(seen, [want, "检查", "查事实"])
