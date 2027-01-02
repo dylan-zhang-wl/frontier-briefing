@@ -1027,9 +1027,24 @@ LISTEN_HEADLINE = (os.environ.get("FD_LISTEN_HEADLINE") or "on").strip().lower()
 # 原来退回本章开头，点了放的是别的新闻；现在不放"听这一段"。环境变量 FD_LISTEN_SKIP=off 关掉，和改之前逐字相同。
 # "像"的线是 SKIP_MIN 处相同，比 main_talk 找主讲段的 4 高：没讲到的条目碰巧也有 4 处（01-01 特斯拉机器人，只和别的新闻共用套话）。
 # 有播客的 51 期、391 条要闻和快讯量过，真讲到的最少 7 处（11-07 Slator）、其次 8 处，所以不到 7 才算没讲到。
-SKIP_MIN = 7
+# 光看处数还不够：01-01 试跑，没讲到的 Kimi 一条靠"网友""我们没有看到……回应"这类套话也凑到 8 处，按钮放的是《神鬼寓言》。
+# 所以不到 SKIP_SURE 处的再看一眼：最像它的那一段，要是更像别的条目，也算没讲到。同样的 51 期加试写、试跑共 456 条里，
+# 真讲到的没有一条是这样，没讲到的条条是这样。
+SKIP_MIN, SKIP_SURE = 7, 12
 LISTEN_SKIP = (os.environ.get("FD_LISTEN_SKIP") or "on").strip().lower() not in ("off", "0", "false", "no", "关")
 LISTEN_NONE = []            # 这一期播客没讲到、不放按钮的条目：[打分用的文字]
+
+
+def untold(text):
+    """整集（开场、结尾不算）都没讲这一条要闻、快讯。"""
+    body = [p for p in PARAS if not has_key(p["ch"], PREVIEW_CH)]
+    sc = para_scores(text, body)
+    m = max(sc, default=0)
+    if not LISTEN_SCORE:
+        return m < 4
+    return m < SKIP_MIN or (m < SKIP_SURE and text in ITEM_TEXT and rival(text, grams(body[sc.index(m)]["text"])) > m)
+
+
 LISTEN_HEAD_MOVED = []      # 这一期按内容改了章的热点：[(打分用的文字, 按顺序会跳的章, 现在跳的章)]
 
 
@@ -1122,7 +1137,7 @@ def listen_at(kind, text, nth=None):
             sc = para_scores(text, cand)
             top_ = max(sc)
         best, g_top = main_talk(text)
-        if LISTEN_SKIP and kind in ("brief", "flash") and PARAS and g_top < (SKIP_MIN if LISTEN_SCORE else 4):    # 整集都没讲这一条：不放按钮（2027-01-02 加）
+        if LISTEN_SKIP and kind in ("brief", "flash") and PARAS and untold(text):    # 整集都没讲这一条：不放按钮（2027-01-02 加）
             LISTEN_NONE.append(text)
             return None
         if best is not None and not has_key(best["ch"], keys) and top_ < max(4, g_top * 0.6):
