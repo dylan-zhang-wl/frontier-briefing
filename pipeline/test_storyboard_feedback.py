@@ -68,6 +68,10 @@ class Step7Lists(unittest.TestCase):
         out = "Traceback (most recent call last):\nValueError: 分镜 JSON 读不出来\n"
         self.assertTrue(steps.storyboard_must(out))      # 程序自己出错：照旧给出要紧的几行，不是空的
 
+    def test_web_must_lists_missing_english_figures(self):
+        rows = ["错误：图表 a：甲 的数值 3 在出处里找不到", "错误：图表 b：“乙”没写英文口径的数值（v_en）"]
+        self.assertEqual(steps.web_must("\n".join(["提醒：别的"] + rows)), rows)
+
     def test_web_must_keeps_everything(self):
         out = "\n".join("错误：今日数字第 %d 个（E002）：E002 N%d 里找不到核对片段「x」" % (i, i) for i in range(15))
         out += "\n\n有 15 处数字核对不上（可能是编造的），没有写配置。"

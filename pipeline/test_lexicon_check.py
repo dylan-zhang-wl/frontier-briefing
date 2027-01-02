@@ -218,6 +218,33 @@ class CommandLine(unittest.TestCase):
         self.assertEqual([r["原文"] for r in rows], ["PIMCO"], rows)
 
 
+class ToneKeys(unittest.TestCase):
+    """2027-01-02：自动改动了段首，语气表里"章名｜段首几个字"的键跟着改。"""
+    BODY = '## 要闻\n\n先看一件小事，有人修好了旧钟。\n\n马斯克旗下的公司放出了新模型，还在测试。\n\n<!-- 语气 %s -->\n'
+
+    def fix(self, table):
+        text = self.BODY % json.dumps(table, ensure_ascii=False)
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            p, out = Path(d) / "稿.md", Path(d) / "改后.md"
+            p.write_text(text, encoding="utf-8")
+            L.main([str(p), "--fix", "--out", str(out)])
+            return out.read_text(encoding="utf-8")
+
+    def test_key_follows(self):
+        import tts
+        new = self.fix({"要闻": "calm and steady", "要闻｜马斯克旗下的公司": "gently upbeat"})
+        self.assertIn("\nMusk 旗下", new.replace("Elon ", ""))
+        table = tts.style_map_from_text(new)
+        self.assertEqual((len(table), table["要闻"]), (2, "calm and steady"))
+        key = next(k for k in table if "｜" in k)
+        self.assertTrue(tts._bare(new.split("\n")[4]).startswith(tts._bare(key.split("｜")[1])), key)
+        self.assertEqual(table[key], "gently upbeat")
+
+    def test_others_untouched(self):
+        for table in ({"要闻": "calm and steady", "要闻｜先看一件小事": "warm"}, {"要闻": "calm and steady", "要闻｜没有这一段": "warm"}):
+            self.assertIn(json.dumps(table, ensure_ascii=False), self.fix(table))
+
+
 class SpokenOnly(unittest.TestCase):
     """2026-11-05 加："只改口播稿"的条目（C+ 轮 → C 加轮）只在命令行查口播稿时算；网页（build_v3）、视频旁白（video3_build）
     调 check() 不改、不报，"C+"也不算"表里还没有"。"""

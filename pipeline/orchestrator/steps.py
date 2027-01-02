@@ -744,8 +744,9 @@ def storyboard_must(out):
 
 
 def web_must(out):
-    """网页数字预检（make_issue_v3 严格模式）没过时要改的：全部"找不到／核对不上／对不上"的行，一条不截（2026-11-16 改，原来只取前 10 条）。"""
-    rows = [x.strip() for x in (out or "").splitlines() if re.search(r"找不到|核对不上|对不上", x)]
+    """网页数字预检（make_issue_v3 严格模式）没过时要改的：全部"找不到／核对不上／对不上／没写英文口径"的行，一条不截
+    （2026-11-16 改，原来只取前 10 条；2027-01-02 加"没写英文口径"，原来和别的错一起出时漏报，要多改一轮）。"""
+    rows = [x.strip() for x in (out or "").splitlines() if re.search(r"找不到|核对不上|对不上|没写英文口径", x)]
     return rows or key_lines(out, 4)
 
 
@@ -1407,7 +1408,7 @@ class Web(Step):
             warns.append("网页挂的是不带音乐的人声版播客（混音没成）")
         rc, out = c.run(self, self.make_cmd(c), "生成配置")
         if rc != 0:
-            bad = [x.strip() for x in out.splitlines() if re.search(r"找不到|对不上", x)][:8]
+            bad = [x.strip() for x in out.splitlines() if re.search(r"找不到|对不上|没写英文口径", x)][:8]
             if "数字核对不上" in out:
                 return R(WAITING, "网页稿有数字在事件卡里找不到（可能是编造的），没写配置", bad, todo=[
                     "改 04_文稿/claude_网页.json 里那几处（见日志 %s），再运行：%s" % (rel(c.log_path(self)), c.again()),

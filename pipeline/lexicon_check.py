@@ -707,6 +707,30 @@ def apply_fixes(text, fixes):
     return out, sorted(done, key=lambda r: r["行"])
 
 
+def fix_tone_keys(old, new):
+    """自动改动了段首（"马斯克"→"Elon Musk"）时，语气表里"章名｜段首几个字"的键也跟着改，不然配音时对不上，那条新闻退回本章的语气
+    （2027-01-02 加）。自动改都在行内，行数变了就不做；键找不到对应的段、语气表读不懂，也都不动。"""
+    def bare(s):                                        # 和 tts._bare 同一种比法
+        return re.sub(r"[\W_]+", "", s or "").lower()
+    a, b, m = old.split("\n"), new.split("\n"), re.search(r"<!--\s*语气\s*(\{.*?\})\s*-->", new, flags=re.S)
+    if not m or len(a) != len(b):
+        return new
+    try:
+        keys = list(json.loads(m.group(1)))
+    except ValueError:
+        return new
+    table = m.group(1)
+    for k in keys:
+        t = re.match(r"(.*?[｜|])(.*)$", k, flags=re.S)
+        head = bare(t.group(2)) if t else ""
+        i = next((i for i, x in enumerate(a) if bare(x).startswith(head)), None) if head else None
+        if i is None or bare(b[i]).startswith(head):
+            continue
+        fresh = t.group(1) + re.sub(r'["\\]', "", b[i].strip())[:len(t.group(2)) + 12]
+        table = table.replace(json.dumps(k, ensure_ascii=False), json.dumps(fresh, ensure_ascii=False), 1)
+    return new[:m.start(1)] + table + new[m.end(1):]
+
+
 # ---------------------------------------------------------------- 输出
 
 
@@ -770,6 +794,7 @@ def main(argv=None):
     fixed, backup = None, None
     if a.fix:
         new, fixed = apply_fixes(text, res["_fixes"])
+        new = fix_tone_keys(text, new)
         out = Path(a.out) if a.out else Path(a.script)
         if fixed and not a.out:                         # 原地改写：先备份原稿
             from datetime import datetime
