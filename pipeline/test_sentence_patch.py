@@ -237,7 +237,8 @@ class Series(Base):
         self.assertNotIn("句子补录", best)
 
     def test_no_money_no_crash(self):
-        takes, best, _ = self.run_series(bad_first, budget=0.0045)
+        cfg = tts.VoiceConfig("gemini", voice="v", style="s")      # 够录一条、不够录两条；按单价算，2027-01-01 翻倍后写死的 0.0045 连一条都不够
+        takes, best, _ = self.run_series(bad_first, budget=1.1 * tts._est_cost(cfg, {"text": TEXT, "est_seconds": 12.0}))
         self.assertEqual(self.e.texts[0], TEXT)
         self.assertTrue(len(self.e.texts) <= 2)
 
