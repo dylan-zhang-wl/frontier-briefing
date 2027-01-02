@@ -700,12 +700,14 @@ def _para_times(b, ps, estimate_only=False):
     for a, c, n in difflib.SequenceMatcher(None, ref, hyp, autojunk=False).get_matching_blocks():
         for j in range(n):
             hit[a + j] = ht[c + j]
+    # 2027-01-02 加：转写时间是原录音里的；小米停顿分层（pipeline/pause_tiers.py）后来又把一些停顿放长、收短，前面各处差的秒数要先累加上
+    moved = [(z["秒"], z["改后"] - z["改前"]) for k in ("放长", "收短") for z in (b.get("停顿分层") or {}).get(k) or []]
     db = voice_db(b.get("_人声目录"))
     v0 = b.get("_人声开始秒")
     out, prev = [(0.0, 0.3, "块首")], 0.0
     for i in range(1, len(ps)):
         idx = [j for j, o in enumerate(own) if o == i]
-        t = next((hit[j] / tempo - head - CHAR_S * n for n, j in enumerate(idx[:6]) if j in hit), None)
+        t = next((hit[j] / tempo - head - CHAR_S * n + sum(d for at, d in moved if at < hit[j]) for n, j in enumerate(idx[:6]) if j in hit), None)
         if t is None or abs(t - est[i]) > 15 or t <= prev + 0.5 or t >= b["秒数"]:
             out.append(fallback[i])
             prev = est[i]
@@ -1016,24 +1018,60 @@ def main_talk(text):
 # 另一个热点章明显在讲它，就跳那一章开头；都像、都不像，照旧按排第几跳（顺序一致的往期和改之前逐字相同）。
 # 环境变量 FD_LISTEN_HEADLINE=off 关掉，和改之前逐字相同。
 LISTEN_HEADLINE = (os.environ.get("FD_LISTEN_HEADLINE") or "on").strip().lower() not in ("off", "0", "false", "no", "关")
-# 2027-01-02 加：播客不必把网页上的快讯条条念到（写稿_播客.md）。整集里没有一段像这一条（最高分不到 4）的要闻、快讯，
+# 2027-01-02 加：播客不必把网页上的快讯条条念到（写稿_播客.md）。整集里没有一段像这一条的要闻、快讯，
 # 原来退回本章开头，点了放的是别的新闻；现在不放"听这一段"。环境变量 FD_LISTEN_SKIP=off 关掉，和改之前逐字相同。
+# "像"的线是 SKIP_MIN 处相同，比 main_talk 找主讲段的 4 高：没讲到的条目碰巧也有 4 处（01-01 特斯拉机器人，只和别的新闻共用套话）。
+# 有播客的 51 期、391 条要闻和快讯量过，真讲到的最少 7 处（11-07 Slator）、其次 8 处，所以不到 7 才算没讲到。
+SKIP_MIN = 7
 LISTEN_SKIP = (os.environ.get("FD_LISTEN_SKIP") or "on").strip().lower() not in ("off", "0", "false", "no", "关")
 LISTEN_NONE = []            # 这一期播客没讲到、不放按钮的条目：[打分用的文字]
 LISTEN_HEAD_MOVED = []      # 这一期按内容改了章的热点：[(打分用的文字, 按顺序会跳的章, 现在跳的章)]
 
 
-def head_chapter(text, own, nth):
-    """热点条目跳哪一章：默认排第几就跳第几个热点章；那一章几乎没讲它、别的热点章明显在讲它时，改跳那一章。"""
-    if not LISTEN_HEADLINE or len(own) < 2:
+def head_pick(text, own, nth):
+    """热点条目在哪一章：默认排第几就是第几个热点章；那一章几乎没讲它、别的热点章明显在讲它时，是那一章。
+    热点条数比热点章多（nth 超出去）时，只看内容。"""
+    if nth < len(own) and (not LISTEN_HEADLINE or len(own) < 2):
         return own[nth]
     sc = [max(para_scores(text, [p for p in PARAS if p["ch"] == c["title_zh"]]) or [0]) for c in own]
     top_ = max(sc)
-    if top_ < 4 or sc[nth] >= max(4, top_ * 0.6):
+    if nth < len(own) and (top_ < 4 or sc[nth] >= max(4, top_ * 0.6)):
         return own[nth]
-    c = own[sc.index(top_)]
-    LISTEN_HEAD_MOVED.append((text, own[nth]["title_zh"], c["title_zh"]))
+    return own[sc.index(top_)]
+
+
+def head_chapter(text, own, nth):
+    """热点条目跳哪一章（head_pick），改了章的记一笔。"""
+    c = head_pick(text, own, nth)
+    if c is not own[nth]:
+        LISTEN_HEAD_MOVED.append((text, own[nth]["title_zh"], c["title_zh"]))
     return c
+
+
+# 2027-01-02 加：播客可以把同一条线的两条热点放进一章讲（写稿_播客.md）。后讲的那条跳章开头，放的是先讲的那条；
+# 现在跳它自己开讲的那一段。只有这一章里另有一条热点讲在它前面时才这样，一章一条的照旧跳章开头。
+# 环境变量 FD_LISTEN_SHARED=off 关掉，和改之前逐字相同。
+LISTEN_SHARED = _env_on("FD_LISTEN_SHARED")
+HEAD_TEXTS = [(it.get("title_zh") or "") + (it.get("summary_zh") or "")
+              for sec in WEB.get("sections") or [] if sec.get("kind") == "headline" for it in sec.get("items") or []]
+
+
+def shared_start(text, own, c):
+    """热点 text 落在 c 这一章，而这一章先讲的是另一条热点：返回 text 自己开讲的那一段；不是这种情况返回 None。"""
+    if not LISTEN_SHARED or text not in HEAD_TEXTS:
+        return None
+    here = [p for p in PARAS if p["ch"] == c["title_zh"]]
+
+    def first(t):               # 这一条在这一章里第一段够像的（门槛同 main_talk）
+        sc = para_scores(t, here)
+        return next((i for i, x in enumerate(sc) if x >= max(4, max(sc) * 0.6)), None) if sc else None
+    mine = first(text)
+    if not mine:                # 找不到，或者就在第一段
+        return None
+    p = run_start(here[mine], text, "headline")
+    at = next(i for i, x in enumerate(here) if x is p)
+    before = [first(t) for n, t in enumerate(HEAD_TEXTS) if t != text and head_pick(t, own, n) is c]
+    return p if at and any(i is not None and i < at for i in before) else None
 
 
 # 12-26 开（12-05 写好、当时因为 app.js 没跟着改而默认关）：周末深度／深谈原来跳第一层那一章的开头，混音记的章开头是桥段音乐的开头
@@ -1053,13 +1091,16 @@ def listen_at(kind, text, nth=None):
     11-16 改：按分数找到那一段以后，往前找这一条开讲的那一段（run_start）；打分数字统一写法、英文按词（grams）。
     12-08 改：本栏够分的几段其实都在讲别的条目时，也跳主讲段（strays）。
     12-26 改：往前找时跨过中间一段弱段（gap_before）；周末深度／深谈跳第一段人声前，不跳桥段音乐开头。
-    2027-01-02 改：要闻、快讯里整集都没讲到的一条，返回 None，页面上不放按钮（LISTEN_SKIP）。"""
+    2027-01-02 改：要闻、快讯里整集都没讲到的一条，返回 None，页面上不放按钮（LISTEN_SKIP）；两条热点在同一章里讲的，
+    后讲的那条跳它自己开讲的那一段（shared_start）。"""
     if not HAS_POD:
         return None
     keys = KIND_CH.get(kind, ())
     own = [c for c in chapters if has_key(c["title_zh"], keys)]
     if kind == "headline" and nth is not None and nth < len(own):
-        return head_chapter(text, own, nth)["start"]
+        c = head_chapter(text, own, nth)
+        p = shared_start(text, own, c)
+        return c["start"] if p is None else jump_in(p, text)
     if kind == "deep" and own:          # 周末的深度／深谈：从第一层那一章开头听（按文字找常落在开场的预告上，11-01 彩排遇到）
         v = next((p["t"] for p in PARAS if p["ch"] == own[0]["title_zh"]), None) if LISTEN_VOICE else None
         return own[0]["start"] if v is None else max(own[0]["start"], round(v - DEEP_LEAD, 2))
@@ -1070,6 +1111,9 @@ def listen_at(kind, text, nth=None):
             sc = para_scores(text, cand)
             top_ = max(sc)
         best, g_top = main_talk(text)
+        if LISTEN_SKIP and kind in ("brief", "flash") and PARAS and g_top < (SKIP_MIN if LISTEN_SCORE else 4):    # 整集都没讲这一条：不放按钮（2027-01-02 加）
+            LISTEN_NONE.append(text)
+            return None
         if best is not None and not has_key(best["ch"], keys) and top_ < max(4, g_top * 0.6):
             return jump_in(run_start(best, text, kind), text)
         if best is not None and not has_key(best["ch"], keys) and cand and strays(text, cand, sc, best):
@@ -1078,9 +1122,6 @@ def listen_at(kind, text, nth=None):
         if top_ >= 4:
             first = next(p for p, x in zip(cand, sc) if x >= max(4, top_ * 0.6))
             return jump_in(run_start(first, text, kind), text)
-        if LISTEN_SKIP and kind in ("brief", "flash") and PARAS and best is None:     # 整集都没讲这一条：不放按钮（2027-01-02 加）
-            LISTEN_NONE.append(text)
-            return None
         return own[0]["start"]
     if PARAS:                                       # 没有自己的章节：整集里找分数最高的那一轮（同分取靠前的）
         sc = para_scores(text, PARAS)
@@ -1479,7 +1520,7 @@ for sec in WEB.get("sections") or []:
             print("“听这一段” %s 在本栏里最像的那一段（“%s……”）讲的是别的条目：改跳“%s”里主讲它的那一段，%.1f 秒"
                   % (sid, _m[1]["text"].strip()[:12], _m[2]["ch"], st["listen"]))
         for _m in LISTEN_HEAD_MOVED[_nh:]:   # 11-15 加：网页和播客热点顺序不同（head_chapter）
-            print("“听这一段” %s 是网页第 %d 条热点，播客里讲它的是“%s”（按顺序会跳“%s”）：跳“%s”开头 %.1f 秒"
+            print("“听这一段” %s 是网页第 %d 条热点，播客里讲它的是“%s”（按顺序会跳“%s”）：跳“%s”里 %.1f 秒"
                   % (sid, n_head + 1, _m[2], _m[1], _m[2], st["listen"]))
         for _m in LISTEN_MID[_nm:]:          # 11-15 加：这一条从一段半中间才开始讲（mid_start）
             print("%s“听这一段” %s 从那一段的第 %d 句才开始讲（“%s……”）：跳 %.1f 秒（按段首是 %.1f 秒），句首按%s定%s"

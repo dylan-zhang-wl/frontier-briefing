@@ -46,6 +46,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True          # 项目在 iCloud 里，不生成 __pycache__
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -582,7 +583,7 @@ def judge_cases():
 NEW_1208 = ("FD_LISTEN_SAME_EVENT", "FD_LISTEN_MAIN", "FD_LISTEN_VOICE")
 
 
-def listen_only(items, paras, **env):
+def listen_only(items, paras, _g=None, **env):
     """只跑 build_v3.py 里找跳点的那一截（从 PARAS 到"7. 视频"之前，和填 ITEM_TEXT 的那一截），返回 {条目: 跳几秒}。
     items：[(栏目, 事件号, 标题, 摘要)]；paras：[(章, 章开头秒, [(段开口秒, 文字)])]。env：这一次的环境变量，没给的按默认。"""
     src = open(os.path.join(HERE, "build_v3.py"), encoding="utf-8").read()
@@ -592,7 +593,7 @@ def listen_only(items, paras, **env):
     web = {"sections": [{"kind": k, "items": [{"id": i, "title_zh": t, "summary_zh": s}]} for k, i, t, s in items]}
     g = {"os": os, "re": re, "sys": sys, "json": json, "subprocess": subprocess, "ROOT": ROOT, "SRC": "", "pdir": "", "HAS_POD": False,
          "WEB": web, "chapters": [{"start": c0, "title_zh": c} for c, c0, _ in paras]}
-    saved = {k: os.environ.pop(k, None) for k in NEW_1208 + ("FD_LISTEN_SCORE", "FD_LISTEN_SENTENCE", "FD_LISTEN_HEADLINE")}
+    saved = {k: os.environ.pop(k, None) for k in NEW_1208 + ("FD_LISTEN_SCORE", "FD_LISTEN_SENTENCE", "FD_LISTEN_HEADLINE", "FD_LISTEN_SHARED", "FD_LISTEN_SKIP")}
     os.environ.update(env)
     try:
         for a, b in (("def bigr(", "STOP = set("), ("PARAS = []\n", "# ---------------------------------------------------------------- 7. 视频"),
@@ -605,7 +606,10 @@ def listen_only(items, paras, **env):
                 os.environ[k] = v
     g["HAS_POD"] = True
     g["PARAS"][:] = [{"ch": c, "t": t, "text": x, "lead": 0.5, "how": "估算"} for c, _, ps in paras for t, x in ps]
-    return {("term" if k == "term" else i): g["listen_at"](k, t + s) for k, i, t, s in items}
+    if _g is not None:
+        _g.update(g)
+    heads = [x for x in items if x[0] == "headline"]       # 热点要告诉它是网页上第几条
+    return {("term" if k == "term" else i): g["listen_at"](k, t + s, heads.index((k, i, t, s)) if k == "headline" else None) for k, i, t, s in items}
 
 
 def kin_main_voice():
@@ -660,9 +664,59 @@ def kin_main_voice():
     check(listen_only(items, paras, FD_LISTEN_VOICE="on")["D1"] == 200.0, "13k. 没有配音记录 → 照旧跳章开头")
 
 
+def shared_skip_pause():
+    """14. 2027-01-02 加：两条热点一章、碰巧几处相同不算讲到、停顿放长后的时刻。文字都是编的。"""
+    print("八、两条热点同在一章、没讲到的快讯不放按钮、停顿放长以后的时刻（2027-01-02）")
+    off = {"FD_LISTEN_SHARED": "off"}
+    A = ("headline", "H1", "远帆科技发布新一代办公助手", "创始人在年度大会上说，下一步让数字员工进入销售、客服环节。")
+    B = ("headline", "H2", "星河半导体入股两家模型公司", "星河半导体计划分别投资两家模型公司，金额不大。")
+    C = ("headline", "H3", "北岸大学测出翻译模型的漏译", "三百篇病历里，十二篇漏掉了用药剂量。")
+    pa = "远帆科技在年度大会上发布了新一代办公助手，创始人说，下一步是让数字员工进入销售和客服环节。"
+    pb = "投资这头，星河半导体这周计划分别投资两家模型公司，金额不大。"
+    pc = "北岸大学拿三百篇病历测翻译模型，有十二篇漏掉了用药剂量。"
+    two = [("开场", 0.0, [(1.0, "欢迎收听。")]), ("热点一", 50.0, [(50.5, pa), (90.5, pb), (110.5, "星河半导体没有公布两家模型公司的名字。")]),
+           ("热点二", 200.0, [(200.5, pc)]), ("结尾", 300.0, [(300.5, "今天就到这里。")])]
+    on, old = listen_only([A, B, C], two), listen_only([A, B, C], two, **off)
+    check(on == {"H1": 50.0, "H2": 90.0, "H3": 200.0}, "14a. 前两条热点同在热点一 → 第二条跳它自己那一段（%s，应为 50、90、200）" % on)
+    check(old["H2"] == 50.0, "14b. 关掉 → 照旧跳热点一开头（%s，应为 50.0）" % old["H2"])
+    later = [two[0], ("热点一", 50.0, [(50.5, pc)]), ("热点二", 200.0, [(200.5, pa), (240.5, pb)]), two[3]]
+    on = listen_only([C, A, B], later)
+    check(on == {"H3": 50.0, "H1": 200.0, "H2": 240.0}, "14c. 后两条同在热点二 → 也各跳各的（%s，应为 50、200、240）" % on)
+    each = [two[0], ("热点一", 50.0, [(50.5, "先说一件办公的事。"), (60.5, pa)]), ("热点二", 200.0, [(200.5, "再看投资。"), (210.5, pb)]), two[3]]
+    on, old = listen_only([A, B], each), listen_only([A, B], each, **off)
+    check(on == old == {"H1": 50.0, "H2": 200.0}, "14d. 一章一条 → 照旧跳章开头，开头有引子也一样（%s）" % on)
+
+    # 没讲到，只和别的新闻共用几个词（4–6 处相同）→ 不放按钮；讲到的照放
+    items = [A, ("brief", "N1", "青禾汽车年底让机器人进厂", "据晨报，创始人说下一步多雇人。"),
+             ("flash", "N2", "南湖书店开出夜读专场", "周五起每晚开到十二点，凭学生证免费入场。")]
+    paras = two[:2] + [("要闻", 200.0, [(200.5, pc)]), ("快讯", 250.0, [(250.5, "南湖书店开出夜读专场，周五起每晚开到十二点，学生凭学生证免费入场。")]), two[3]]
+    g = {}
+    on = listen_only(items, paras, _g=g)
+    top_ = g["main_talk"]("".join(items[1][2:]))[1]
+    check(4 <= top_ < g["SKIP_MIN"] and on["N1"] is None, "14e. 没讲到、碰巧 %d 处相同 → 不放按钮（%s，应为 None）" % (top_, on["N1"]))
+    check(on["N2"] == 250.0, "14f. 讲到的照放（%s，应为 250.0）" % on["N2"])
+    check(listen_only(items, paras, FD_LISTEN_SKIP="off")["N1"] is not None, "14g. 关掉 → 照旧放按钮")
+
+    # 停顿分层放长、收短以后：转写时间是原录音的，要把前面各处差的秒数加上
+    with tempfile.TemporaryDirectory() as d:
+        ps, segs, t = ["甲乙丙丁戊己庚辛壬癸", "子丑寅卯辰巳午未申酉", "天地玄黄宇宙洪荒日月"], [], 0.0
+        for p in ps:
+            segs.append({"start": t, "end": t + 10.0, "text": p})
+            t += 10.0
+        os.makedirs(os.path.join(d, "whisper", "k"))
+        json.dump({"segments": segs}, open(os.path.join(d, "whisper", "k", "k_whisper.json"), "w", encoding="utf-8"))
+        g["para_times"].__globals__["TTS_CACHE"] = d        # g 是副本，要改函数真正读的那一份
+        b = {"块": 1, "秒数": 31.0, "选用第几条": 1, "各条": [{"原始音频": os.path.join(d, "k.wav")}]}
+        flat = [round(x[0], 2) for x in g["para_times"](b, ps)]
+        b["停顿分层"] = {"放长": [{"秒": 9.5, "改前": 0.5, "改后": 1.2}, {"秒": 19.5, "改前": 0.5, "改后": 1.0}], "收短": [{"秒": 5.0, "改前": 0.3, "改后": 0.2}]}
+        moved = [round(x[0], 2) for x in g["para_times"](b, ps)]
+    check(flat == [0.0, 10.0, 20.0] and moved == [0.0, 10.6, 21.1], "14h. 段首跟着前面放长、收短的停顿挪（%s → %s，应为 10.6、21.1）" % (flat, moved))
+
+
 def main():
     judge_cases()                            # 不用样期、不跑转写模型，先跑
     kin_main_voice()                         # 同上
+    shared_skip_pause()                      # 同上
     if not os.path.isdir(REAL):
         sys.exit("找不到 %s" % REAL)
     if not os.path.exists(os.path.join(REAL, POD)):
