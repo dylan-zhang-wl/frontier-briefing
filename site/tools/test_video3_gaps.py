@@ -407,5 +407,23 @@ class Compile(unittest.TestCase):
                 self.assertFalse({"_bare_fix", "_bare_early", "_fb_photo"} & set(b))
 
 
+
+@unittest.skipUnless(shutil.which("node"), "没有 node")
+class Dispose(unittest.TestCase):
+    """2027-01-02：切中英文、离开页面时释放画面。材质是一组（数组）时以前报 map.dispose is not a function，后面的画布都没释放。"""
+    JS = """
+const s = require('fs').readFileSync(process.argv[1], 'utf8'), i = s.indexOf('W.dispose = function () {'), W = {}, log = [];
+eval(s.slice(i, s.indexOf('\\n  };', i) + 5));
+const mk = x => ({ dispose() { log.push(x); } }), mat = (x, t) => ({ map: t ? mk('贴图' + x) : null, dispose() { log.push('材质' + x); } });
+const objs = [{ geometry: mk('形状1'), material: mat(1, 1) }, { material: [mat(2, 1), mat(3, 0)] }, {}, { material: mat(4, 0) }];
+W.dispose.call({ charts: [], scene: { traverse(f) { objs.forEach(f); } }, comp: mk('合成'), renderer: mk('画布'), tl: null });
+console.log(log.join(' '));
+"""
+
+    def test_material_arrays(self):
+        r = subprocess.run(["node", "-e", self.JS, str(ROOT / "site/v3/video3.js")], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.strip(), "形状1 贴图1 材质1 贴图2 材质2 材质3 材质4 合成 画布", r.stderr[-300:])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

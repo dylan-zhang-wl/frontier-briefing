@@ -3271,7 +3271,11 @@
 
   W.dispose = function () {
     (this.charts || []).forEach(function (c) { try { c.dispose(); } catch (e) { /* ignore */ } });
-    this.scene.traverse(function (o) { if (o.geometry) o.geometry.dispose(); if (o.material) { if (o.material.map) o.material.map.dispose(); o.material.dispose(); } });
+    this.scene.traverse(function (o) {
+      if (o.geometry) o.geometry.dispose();
+      // 材质可能是一组（数组）：数组自己也有 map 方法，当成贴图去释放会报错，后面的画布就都没释放（11-29 的报错）
+      [].concat(o.material || []).forEach(function (m) { if (m.map && m.map.dispose) m.map.dispose(); if (m.dispose) m.dispose(); });
+    });
     try { this.comp.dispose(); } catch (e) { /* ignore */ }
     this.renderer.dispose();
     if (this.tl) this.tl.kill();
