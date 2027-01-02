@@ -388,9 +388,10 @@ def in_quotes(row, quotes):
 
 def unsupported(text, cards, notes="", cut=None):
     """一段中文里，原文摘录找不到的地名、机构名 → [(名字, 类, 哪些卡的中文概括里有)]。
-    notes：03_事件卡/名字核实.md，里面查实过的（那一行没有"没有""不写"这类字）算找得到。"""
+    notes：03_事件卡/名字核实.md，里面查实过的（写着核过、对得上，或没有"没查到""不写"这类字）算找得到。"""
     quotes, out, seen = card_quotes(cards), [], set()
-    ok_notes = "\n".join(x for x in str(notes or "").splitlines() if not re.search(r"没有|不写|不用|只写|只说|没查|待核", x))
+    ok_notes = "\n".join(x for x in str(notes or "").splitlines() if re.search(r"核过|对得上|不再待核", x) or not re.search(
+        r"没查|没有查到|没找到|不写|不用|只写|只说|待核|(?:原文|摘录)[^。；]{0,8}没有", x))
     for z, kind, row, _i, _j in find_names(text, cut):
         if (kind, row[0][0]) in seen or row[0][0] in SKIP or in_quotes(row, quotes) or any(x in ok_notes for x in row[0]):
             continue
@@ -400,12 +401,17 @@ def unsupported(text, cards, notes="", cut=None):
 
 
 def banned(z, kind, events, notes):
-    """名字核实.md 里有没有一行写明：这张卡的原文摘录里没有这个名字（"E024：……原文摘录里只有缩写 AISI，没有全称。稿子只写 AISI"）。"""
+    """名字核实.md 里有没有一行写明：这张卡的原文摘录里没有这个名字。只认两种写法，别的一律不算（那份文件是人话，猜宽了会冤枉核实过的名字）：
+      "E175：原文摘录里没有巴西，稿子不写地点"；
+      "E024：事件卡写“英国 AI 安全研究所（AISI）”，原文摘录里只有缩写 AISI……稿子只写 AISI"。"""
     row = next(r for a, k, r in _FORMS if a == z and k == kind)
     for ln in str(notes or "").splitlines():
-        if (re.search(r"原文|摘录", ln) and re.search(r"没有|只有|不写|不用|只写", ln)
-                and (not events or set(_REF.findall(ln)) & set(events)) and (any(x in ln for x in row[0]) or row[1].search(ln))):
-            return ln.strip().lstrip("-| ")
+        if events and not set(_REF.findall(ln)) & set(events):
+            continue
+        short = re.search(r"(?:原文|摘录)(?:里|中)?(?:只有|只写|没有)", ln) and re.search(r"稿子里?(?:只写|不写|不点|不用|不加)", ln)
+        for x in map(re.escape, row[0]):
+            if re.search(r"(?:原文|摘录)(?:里|中)?也?没有[“\"「]?" + x, ln) or (short and re.search(r"卡里?写[“\"「][^”\"」]*" + x, ln)):
+                return ln.strip().lstrip("-| ")
     return ""
 
 

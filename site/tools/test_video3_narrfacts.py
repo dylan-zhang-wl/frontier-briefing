@@ -133,6 +133,15 @@ class NoFalseAlarm(unittest.TestCase):
     def test_place_in_english_quote(self):
         self.quiet("这家公司要在德国建厂。", "2026-12-04", [card("E1", "建厂", [("公司要在德国建厂。", "will build a plant in Germany")])])
 
+    def test_checked_name_is_not_banned(self):
+        """名字核实.md 里核过、能用的名字，不能因为那一行出现"没有""只写"就当成不许写。"""
+        c = [card("E1", "教授", [("他是瑞士洛桑联邦理工学院的主任。", "he co-directs a center at EPFL")])]
+        self.quiet("他是瑞士洛桑联邦理工学院的主任。", "2026-12-30", c,
+                   notes="| EPFL | 洛桑联邦理工学院 | 播客写“瑞士洛桑联邦理工学院”，人名用原文 | 百科条目名（学校官网没有查）；职务出自原句（E1 F10） |")
+        c = [card("E3", "部长表态", [("美国司法部长周日说，没有看到违规。", "Blanche said Sunday")])]
+        self.quiet("美国司法部长说，没有看到违规。", "2026-12-07", c,
+                   notes="| 某人 | 美国司法部长 | 卡里的原文摘录只写 Blanche said；回材料原文核过：E3 正文有这个头衔 | 对得上，不再待核 |")
+
     def test_region_and_city(self):
         self.quiet("公司暂停向东南亚四国发货，伦敦的办公室也关了，都在英国。", "2026-12-04",
                    [card("E1", "发货", [("暂停发货。", "paused shipments to Thailand, Malaysia, Vietnam and Singapore; its London office closed")])])
