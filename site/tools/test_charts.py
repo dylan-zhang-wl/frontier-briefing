@@ -93,6 +93,16 @@ class Tidy(unittest.TestCase):
         why = M.tidy_chart(c, "图表 x")
         return c, why, M.WARN[n:]
 
+    def test_bars_with_chinese_unit_only(self):
+        """2027-01-02：横条图只写中文单位，提醒补英文单位，图照画；补了、本来就不是汉字的不提醒。"""
+        two = [{"label_zh": "甲", "label_en": "A", "v": 2}, {"label_zh": "乙", "label_en": "B", "v": 11}]
+        for unit, hit in (({"unit": "分钟"}, 1), ({"unit_zh": "分钟", "unit_en": " min"}, 0), ({"unit": "%"}, 0)):
+            c, why, warns = self.tidy(dict({"type": "bars", "items": two}, **unit))
+            self.assertEqual((why, sum("英文页会露出中文" in w for w in warns)), (None, hit), unit)
+        if shutil.which("node"):
+            o = json.dumps(draw(dict({"type": "bars", "items": two}, unit_zh="分钟", unit_en=" min"), "en"), ensure_ascii=False)
+            self.assertNotIn("分钟", o)
+
     def test_good_charts_untouched(self):
         c, why, warns = self.tidy(DEC30)
         self.assertEqual((c, why, warns), (DEC30, None, []))

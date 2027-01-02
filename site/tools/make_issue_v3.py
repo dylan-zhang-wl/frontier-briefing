@@ -276,6 +276,8 @@ def tidy_chart(c, tag, probs=None):
         if c.get("base") is not None and not (isinstance(c["base"], dict) and is_num(c["base"].get("v"))):
             warn(tag + "：基准线没有数值，去掉基准线")                       # 2027-01-02：留着会整张图空白
             c.pop("base")
+        if c["type"] == "bars" and c.get("unit_en") is None and re.search(r"[\u4e00-\u9fff]", str(c.get("unit_zh") or c.get("unit") or "")):
+            warn(tag + "：只写了中文单位“%s”，英文页会露出中文；能换成英文的补上 unit_zh、unit_en" % str(c.get("unit_zh") or c.get("unit")).strip())
         # 中文按万、亿记，又写了英文单位，却没写英文的数：英文页会把"420 亿"写成 420
         big = re.search(r"[万亿]", str(c.get("unit_zh") or c.get("unit") or "")) and c.get("unit_en") is not None and not re.search(r"[万亿]", str(c["unit_en"]))
         for it in items + ([c["base"]] if c.get("base") else []):
