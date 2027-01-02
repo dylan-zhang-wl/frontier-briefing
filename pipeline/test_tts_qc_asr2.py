@@ -89,6 +89,16 @@ class Suspects(unittest.TestCase):
         self.assertEqual(self.sus("测试覆盖不到一成，Dylan 前面提过", "测试覆盖不到一成Jalen前面提过"), [])      # 只差英文名：照旧不挑
         self.assertEqual(self.sus("找到 Claude 的人", "找到克劳德的人"), [])                                  # 英文写成汉字：照旧不挑
         self.assertEqual(self.sus("多写了约三成代码", "多写了约30%代码"), [])
+        self.assertEqual(self.sus("创始人 Igor Babuschkin 创办的公司", "创始人Eagle Bob Schim重办的公司"), [("创", "重")])   # 英文多一个词也分得清
+        self.assertEqual(self.sus("被 Artificial Analysis 评为第一", "Beta Fashion Analysis评为第一"), [])             # 中文字没了、英文多出来：分不清
+
+    def test_rare_readings_are_not_same_sound(self):
+        """01-01 试跑："期、其"在字典里还有个读音 jī，"星期"念成"星际"、"其中"念成"集中"被当成同音放过。"""
+        self.assertEqual(self.sus("Jay Clayton 星期四对 Semafor 说", "Jay Clayton星际四对SEMA4说"), [("期", "际")])
+        self.assertEqual(self.sus("每层只请其中十六位", "每层只请集中16位"), [("其", "集")])
+        self.assertEqual(self.sus("今年的中期选举里", "今年的中级选举里"), [("期", "级")])
+        for ref, hyp in (("承认标题那件", "承认标题内件"), ("许有限度地用", "许有限度的用"), ("其实前期也合适", "其实前期也合适"), ("代码就得重写", "代码就得虫写")):
+            self.assertEqual(self.sus(ref, hyp), [], ref)
         self.assertEqual(self.sus("LeCun说", "勒坤硕"), [])                              # 和英文直接挨着的照旧跟着跳过
         self.assertEqual(self.sus("营收增长了两成", "营收增长为两成"), [("了", "为")])     # 没有英文的照旧
 

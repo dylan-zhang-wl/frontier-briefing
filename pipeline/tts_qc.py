@@ -460,7 +460,15 @@ def _pinyin_sets(toks):
 def _qc_pinyin_sets(toks):
     """可疑处、新模型复核用（2026-11-16 加）：和 _pinyin_sets 一样，只是数字 1 也当 yi。"一"在不在数字上下文里，原稿和转写
     可能认得不一样（原稿"一边说"、"一封信"留着"一"，转写写成"1边说"、"1份"），这样两边照样对得上。"""
-    return [k | {"yi"} if t == "1" else k for t, k in zip(toks, _pinyin_sets(toks))]
+    return [k | {"yi"} if t == "1" else (k - _RARE_READINGS.get(t, frozenset())) or k for t, k in zip(toks, _pinyin_sets(toks))]
+
+
+# 字典里有、新闻里用不着的读音（2027-01-02 加）：留着它们，"星期"念成"星际"、"其中"念成"集中"、"中期选举"念成"中级选举"都会当成同音放过。
+# 只放拿得准的常用字；真会用到的多音（重、长、行、地、得、给、会、系）不放
+_RARE_READINGS = {c: frozenset(r.split()) for c, r in {
+    "期": "ji", "其": "ji", "识": "zhi", "被": "bi pi", "术": "zhu", "合": "ge", "也": "yi", "前": "jian", "价": "jie", "大": "dai tai",
+    "比": "pi", "可": "ge", "能": "tai nai xiong", "石": "dan", "红": "gong", "个": "gan", "不": "fou fu", "还": "fu", "家": "jie gu",
+    "哨": "sao xiao", "塔": "da", "车": "ju", "说": "yue"}.items()}
 
 
 SAME_ENV = "FD_QC_SAMESOUND"
@@ -1281,6 +1289,12 @@ def _shi_as_ten(ref, a, end, hyp, h0, h1):
             and not (h1 < len(hyp) and hyp[h1] == "时"))
 
 
+def _one_glued(ref, a, end, hyp, h0, h1):
+    """"GB300，一共"转写成"3001共"：后面那个"一"和数字写到一起了，不算数字不符（2027-01-02 加，01-01 试跑为它白录了 5 条）。"""
+    return (ref[end:end + 1] in (["一"], ["1"]) and hyp[h0:h1] == list(ref[a:end]) + ["1"]
+            and hyp[h1:h1 + 1] not in (["一"], ["1"]) and hyp[h1:h1 + 1] == ref[end + 1:end + 2])
+
+
 def number_mismatches(ref_text, hyp_text, ref=None, hyp=None, ops=None):
     """原稿里的数，转写里对不上同一个值 → [{"原稿", "转写", "起", "止"}]（起止是原稿记号下标）。规则见文件头"数字整数比对"。"""
     ref = qc_tokens(ref_text) if ref is None else ref
@@ -1295,7 +1309,7 @@ def number_mismatches(ref_text, hyp_text, ref=None, hyp=None, ops=None):
         h0, h1 = _span(pos, hyp, a, end)
         if _same_number(m, ref[a:end], hyp[h0:h1]):
             continue
-        if _shi_as_ten(ref, a, end, hyp, h0, h1):
+        if _shi_as_ten(ref, a, end, hyp, h0, h1) or _one_glued(ref, a, end, hyp, h0, h1):
             continue
         if ref[end:end + 1] == ["成"] and hyp[h0:h1] == [ref[a], "0"] and hyp[h1:h1 + 1] == ["%"]:
             continue                           # "三成"转写成"30%"：一个数（2027-01-02 加）
@@ -1463,6 +1477,38 @@ def _is_latin_tok(t):
     return bool(t) and bool(re.match(r"[a-z]", t))
 
 
+def _pair_latin(ops):
+    """对不上的一截里，英文和中文各自成段、两边段的顺序一样时，按段重新配对：英文对英文、中文对中文（2027-01-02 加）。
+    "Igor Babuschkin 创办"写成"Eagle Bob Schim 重办"，英文多出一个词，原来会配成"创→schim"，中文那个错字就分不出来。"""
+    def blocks(toks):
+        out = []
+        for t in toks:
+            if out and out[-1][0] == _is_latin_tok(t):
+                out[-1][1].append(t)
+            else:
+                out.append((_is_latin_tok(t), [t]))
+        return out
+    def flush(run):
+        r, h = blocks([x[1] for x in run if x[0] != "I"]), blocks([x[2] for x in run if x[0] != "D"])
+        if len(r) < 2 or [k for k, _ in r] != [k for k, _ in h]:
+            return run
+        new = []
+        for (_, a), (_, b) in zip(r, h):
+            n = min(len(a), len(b))
+            new += [("S", x, y) for x, y in zip(a, b)] + [("D", x, "") for x in a[n:]] + [("I", "", y) for y in b[n:]]
+        return new
+    out, run = [], []
+    for o in list(ops) + [None]:
+        if o is not None and o[0] != "E":
+            run.append(o)
+            continue
+        out += flush(run) if run else []
+        run = []
+        if o is not None:
+            out.append(o)
+    return out
+
+
 def _split_latin(pos, ref, hyp, steps):
     """并成一处的差异里有英文字母时（2026-11-16 加）：按对上的字切开，带英文字母的那几截照旧跳过（英文名拿不准），
     其余只有中文的几截（中间不隔英文）各自成一处。没有英文字母的原样返回一处。
@@ -1489,8 +1535,9 @@ def _split_latin(pos, ref, hyp, steps):
     for pc in pieces:
         if any(latin(s) for s in pc):
             # 2027-01-02 加：英文换英文、中文换中文，一个对一个的（"一成 Dylan"写成"异常 Jalen"），中文那几个字分得清，照挑；
-            # 有英文对着汉字、或多字少字的，还是整截跳过
-            plain = all(pos[s][0] == "S" and _is_latin_tok(ref[pos[s][1]]) == _is_latin_tok(hyp[pos[s][2]]) for s in pc)
+            # 有英文对着汉字、或中文多字少字的，还是整截跳过（英文多一个词、少一个词不要紧）
+            plain = (any(pos[s][0] == "S" and latin(s) for s in pc)
+                     and all(_is_latin_tok(ref[pos[s][1]]) == _is_latin_tok(hyp[pos[s][2]]) if pos[s][0] == "S" else latin(s) for s in pc))
             for s in pc:
                 if plain and not latin(s):
                     g.append(s)
@@ -1546,7 +1593,7 @@ def suspects(ref, hyp, numbers=True, gap=1, names=None):
     if not _pinyin:
         return []
     names = load_tone_names() if names is None else names
-    ops = _align_same(align, ref, hyp, _name_positions(ref, names))
+    ops = _pair_latin(_align_same(align, ref, hyp, _name_positions(ref, names)))
     pos = _ref_positions(ops)
     runs, cur, eq = [], None, 0
     for s, (op, ri, hj) in enumerate(pos):

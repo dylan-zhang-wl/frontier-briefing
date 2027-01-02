@@ -149,6 +149,12 @@ class Catches(unittest.TestCase):
                          ("把接口统一成标准格式", "把接口统一城标准格式"), ("公司一成立就融资", "公司已成立就融资")):
             self.assertEqual(Q.number_mismatches(ref, hyp), [], ref)
 
+    def test_next_one_glued_to_the_number(self):
+        """01-01 试跑："GB300，一共"三个听写模型都写成"GB3001共"，白录了 5 条。"""
+        self.assertEqual(Q.number_mismatches("英伟达 GB300，一共大约", "英伟达GB3001共大约"), [])
+        self.assertEqual([x["原稿"] for x in Q.number_mismatches("英伟达 GB300，大约", "英伟达GB3001大约")], ["300"])
+        self.assertEqual([x["原稿"] for x in Q.number_mismatches("英伟达 GB300，一共大约", "英伟达GB3001一共大约")], ["300"])
+
 
 class Lets(unittest.TestCase):
     def test_written_differently(self):
