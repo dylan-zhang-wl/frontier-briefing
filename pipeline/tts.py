@@ -934,11 +934,31 @@ def slow_only_switch():
     return os.environ.get("FD_MIMO_SLOW_ONLY", "on").strip().lower() not in Q._OFF
 
 
-def tempo_decision(rate, target, st=None, slow_only=False):
+TONE_RATE_WORDS = ("serious and concerned",)      # 语速系数靠不住、不为它白白重录的语气（只有小米单人播客）
+TONE_RATE_TRIES = 1                               # 这种语气只因语速，一段最多再录几次（别的语气和别处：和音高、音色共用"最多再录"，时间宽时 4 次）
+
+
+def tone_rate_switch():
+    """小米单人播客里 serious and concerned 的段落，语速判重录放宽、最多再录 1 次（2027-01-02 加）：环境变量 FD_MIMO_TONE_RATE，没写按开，写 off 和以前一样。
+    依据：色板给它的系数 0.92（该比平常慢 8%）是 12-28 用 3 条二十来秒的短稿量的；整段的稿子量下来并不慢——01-01 那期两段是参考语速的 0.97、1.00 倍，
+    同期别的语气约 0.98；01-01 晚试录三段 1.08–1.11，别的语气约 1.03。拿 0.92 当及格线，这种段落一开口就像"快了 19%"，重录几次还是一样快
+    （两段各白录 4 次），还因为"语速不合格"不能当补句子的底条。0.92 照旧当后期放慢的目标：听着该慢一点的不变，只是不再为它重录。"""
+    return os.environ.get("FD_MIMO_TONE_RATE", "on").strip().lower() not in Q._OFF
+
+
+def seam_switch():
+    """小米单人播客挑条时，要不要拿"开口比上一段收尾高多少"当靠后的参考、并记下超线的接缝（2027-01-02 加）：环境变量 FD_MIMO_SEAM，
+    没写按开，写 off 和以前一样。只在已经录好的几条里挑，不为它多录。"""
+    return os.environ.get("FD_MIMO_SEAM", "on").strip().lower() not in Q._OFF
+
+
+def tempo_decision(rate, target, st=None, slow_only=False, plain=None):
     """语速微调：rate（这一块／一轮的字／秒）和 target（参考 × 色板语速系数）比。返回 {"相差", "处理", "变速倍数"}：
     差在"不动以内"（6%）→ 不动；在"后期调以内"（12%）→ 后期变速（atempo，不改音高）调到差"调到以内"（3%），最多调"最多调"（8%）；
     再多 → "重录"（调用方按音高、音色把关同样的规矩再录，共用最多再录和预算；录不了就用最接近的一条，再按上限变速）。
-    slow_only（2027-01-02 加，只有单人播客、视频旁白用小米时给）：念得比目标慢的不加快，只有念快了才放慢。慢过 12% 照旧重录，录到头还慢也不加快。"""
+    slow_only（2027-01-02 加，只有单人播客、视频旁白用小米时给）：念得比目标慢的不加快，只有念快了才放慢。慢过 12% 照旧重录，录到头还慢也不加快。
+    plain（2027-01-02 加，只有小米单人播客的 TONE_RATE_WORDS 给）：不乘语气系数的参考语速。离目标超过 12%、离它没超过的，不判重录，
+    只在后期调；倍数、相差照旧按目标算，和以前一样。"""
     st = st or tempo_settings()
     if not rate or not target:
         return {"相差": None, "处理": "不判", "变速倍数": 1.0}
@@ -950,8 +970,10 @@ def tempo_decision(rate, target, st=None, slow_only=False):
     f = float(min(1 + st["最多调"], max(1 - st["最多调"], want)))
     if slow_only and f > 1:
         return dict(out, 处理="不动" if abs(d) <= st["后期调以内"] else "重录", 变速倍数=1.0, 说明="小米只放慢、不加快")
-    return dict(out, 处理="后期调" if abs(d) <= st["后期调以内"] else "重录", 变速倍数=round(f, 4),
-                调后相差=round(rate * f / target - 1, 4))
+    near = abs(d) <= st["后期调以内"]
+    spare = not near and bool(plain) and abs(rate / plain - 1) <= st["后期调以内"]
+    return dict(out, 处理="后期调" if near or spare else "重录", 变速倍数=round(f, 4), 调后相差=round(rate * f / target - 1, 4),
+                **({"说明": f"离平常的语速（{plain:g} 字／秒）只差 {rate / plain - 1:+.1%}，不重录，只在后期调"} if spare else {}))
 
 
 def backup_tempo_for(cfg, profile=None):
@@ -1159,6 +1181,10 @@ class _Taker:
     weights = None                        # 各块估计几秒（make_episode 写）；没写就当一样长
     until = None                          # 这一块的补录最晚补到整步的第几秒（_begin）；None＝不按段分
     cap = 0                               # 同一句的同一个英文名连着几次没念准就停；0＝不限（周日对谈、整段一次合成）
+    rate_tries = None                     # 只因语速，这一段最多再录几次；None＝不另外限（和音高、音色共用"最多再录"）。make_episode 每段写
+    seam = False                          # 看不看接缝（seam_switch，只有小米单人播客）；make_episode 写
+    tail = None                           # 上一段选中那条收尾的音高（Q.edge_pitch）
+    solo = False                          # 是不是小米录的单人播客（make_episode 写）；周日对谈、视频旁白、谷歌都是 False，只管它的几样规矩对别处不起作用
 
     def _early(self):
         """用 MiMo、时间还宽裕：后面各块按每块两条留出来，还没到 MIMO_STEP_S；而且这一块自己那份时间没用完（_begin）。"""
@@ -1353,8 +1379,35 @@ class _Taker:
 
     def pick(self, takes):
         """挑一条（pick_take）：先看对稿，再看音色有没有掉到重录线下，再看音高离参考多远，再看最大的一处多念/漏念、字错率；
-        没有一条音色过线就取音色最像的。没有音高、音色把关时和原来一样。"""
-        return pick_take(takes, self.qc)
+        没有一条音色过线就取音色最像的。没有音高、音色把关时和原来一样。小米单人播客：中文错排在英文名前面（zh_first）。"""
+        return pick_take(takes, self.qc, zh_first=self.solo and zh_first_switch())
+
+    def choose(self, takes):
+        """都录完了，最后定用哪条。不看接缝时就是 pick；看接缝（self.seam）时，别的都一样才轮到它：开口比上一段收尾高出 Q.SEAM_LINE_ST
+        个半音的排后面，高得越多越靠后（按整半音算）。要不要再录的判断用的是 pick，不受它影响。选中那条的"接缝"记下各条高多少。"""
+        best = self.pick(takes)
+        if not self.seam:
+            return best
+        try:
+            rise = {}
+            if self.tail:
+                for x in takes:
+                    v = Q.seam_rise(self.tail, Q.edge_pitch(x["raw"]))
+                    rise[x["take"]] = None if v is None else round(v, 1)
+                over = lambda x: math.ceil(max(0.0, (rise[x["take"]] or 0.0) - Q.SEAM_LINE_ST))      # noqa: E731
+                old, best = best, pick_take(takes, self.qc, zh_first=self.solo and zh_first_switch(), late=over)
+                v = rise[best["take"]]
+                best["接缝"] = {"比前一段收尾高半音": v, "超线": bool(over(best)), "各条": {str(t): r for t, r in rise.items()},
+                              **({"不看接缝会选第几条": old["take"]} if old is not best else {})}
+                if old is not best:
+                    self.log(f"    接缝：第 {old['take']} 条开口比上一段收尾高 {rise[old['take']]} 个半音，别的都一样好，改用第 {best['take']} 条（{v}）")
+                if over(best):
+                    self.log(f"    接缝：这一段开口比上一段收尾高 {v} 个半音（超过 {Q.SEAM_LINE_ST:g}），听着可能突兀")
+            self.tail = Q.edge_pitch(best["raw"], end=True)
+        except Exception as e:                # 接缝只是参考：量不成就照原来的挑法，别拦住配音
+            self.tail = None
+            self.log(f"    接缝没量成（{type(e).__name__}），照原来的挑法")
+        return best
 
     def patch(self, *a):
         """_patch 外面包一层：补句子时不管哪里出错（接口、转写、切句），都只当没补成，照旧整块重录，不连累整期。"""
@@ -1555,8 +1608,8 @@ class _Taker:
                 elif timbre_failed(b):
                     why = "为音色再录"
                     self.log(f"    {b['音色'].get('说明', '音色不像')}")
-                elif rate_failed(b):
-                    why = "为语速再录"
+                elif rate_failed(b) and (self.rate_tries is None or Q.needs_listen(b["qc"]) or info.get("为语速再录", 0) < self.rate_tries):
+                    why = "为语速再录"           # 还念错、漏念了的不算"只因语速"，次数照旧；到次数了接着看下面英文读音那条
                     self.log(f"    语速和目标差 {b['语速判']['相差']:+.1%}（超过 12%）：为语速重录")
                 elif (self._early() and b["qc"].get("需重录") and not Q.needs_listen(b["qc"]) and not Q.rare_only(b["qc"])
                       and not self._given_up(block, text, b["qc"])
@@ -1577,7 +1630,7 @@ class _Taker:
                     self.log(f"    补句子：{'成了，' if fixed else '没用上，'}{note}")
                     if fixed:
                         takes.append(fixed)
-            best = self.pick(takes)
+            best = self.choose(takes)
             if best.get("废条"):            # 重录次数用完了还是废条：补量一次（整段合成要靠它切章），照旧标需人工复听
                 best.update(measure(best))
                 note = f"录了 {len(takes)} 条都是废条（时长超过估计 2 倍），先用第 {best['take']} 条，需人工听"
@@ -1592,7 +1645,7 @@ class _Taker:
                 note = f"录了 {len(takes)} 条音色都在重录线下，用最像的第 {best['take']} 条，需人工听"
                 info["说明"] = (info["说明"] + "；" if info.get("说明") else "") + note
                 self.log("    ⚠ " + note)
-        return takes, best if best is not None else self.pick(takes), info
+        return takes, best if best is not None else self.choose(takes), info
 
 
 def _asr2_note(log):
@@ -1626,6 +1679,12 @@ def pick_facts_switch():
     return True, (f"环境变量 {PICK_FACTS_ENV}={v}" if v else f"没写环境变量 {PICK_FACTS_ENV}，按“开”")
 
 
+def zh_first_switch():
+    """小米单人播客挑条时，中文错是不是排在英文名前面（2027-01-02 加）。同一个环境变量 FD_QC_PICK_FACTS：没写按是；
+    写 sum（合计）退回改之前，中文错、英文名合着数；写 off 连"先比事实错"也没有了（12-12 以前），自然也不分。"""
+    return str(os.environ.get(PICK_FACTS_ENV) or "").strip().lower() not in ("sum", "合计")
+
+
 def fact_issues(res):
     """这一条对稿结果里"事实错"有几处（12-12 加，挑条用）：数字单位丢了或换了＋数字不符＋第二个听写模型判念错的字词。
     复核念错里"类"是数字的那几处同时也在"数字不符"里，只算一次。没对稿、没有这几项时是 0。
@@ -1638,7 +1697,21 @@ def fact_issues(res):
     return n + sum(1 for x in res.get("复核念错") or [] if x.get("类") != "数字")
 
 
-def pick_take(takes, qc=True, extra=None):
+def zh_issues(res):
+    """事实错分轻重（2027-01-02 加，只有小米单人播客挑条用）：(要不要重录，一处漏念／多念了几个字，中文和数字错几处，没复核的中文可疑处几处，英文名没认出来几处)，
+    从前往后比，小的赢。为什么不合着数：小米一段话常有五六个英文名，听写自己也常拼错，合着数时一处中文真念错会被几个拼错的名字盖过去。
+    · 要不要重录放第一位：对稿过了的那条，不会因为一处没复核的中文，输给英文名没念准、算要重录的（不然会为英文读音接着录）。
+    · 漏念／多念：到 RUN_LIMIT（8 个字）才算；字错率过高、时长异常这类整体对不上的算 1。以前不算事实错，漏了几十个字的能赢过错一个数的。
+    · 没复核的中文可疑处：Whisper 听着不对、第二个听写模型没装或没听清的。说不准，所以排在确定的错后面；可中文听错的比英文名少得多，仍排在英文名前面。
+      01-01 晚试录热点二后半段九条都只差英文名，选中的那条有两处中文是糊的，就是因为这两处完全没算。"""
+    n = max(res.get("最长多出") or 0, res.get("最长少掉") or 0)
+    bulk = n if n >= Q.RUN_LIMIT else int(any(r.startswith(("字错率", "时长异常")) for r in res.get("原因") or []))
+    unsure = sum(1 for x in res.get("复核") or [] if x.get("类") == "字词" and x.get("判") in ("没复核", "没听清"))
+    names = len(res.get("英文读音") or [])
+    return bool(res.get("需重录")), bulk, fact_issues(res) - names, unsure, names
+
+
+def pick_take(takes, qc=True, extra=None, zh_first=False, late=None):
     """几条里挑一条（tts.py、dialog_tts.py 共用）。先看对稿（需不需要重录）；再看 extra(x)（dialog_tts 的 MiMo 跑偏，没有就跳过）；
     再看音色：有音色过线的，就只在过线的里挑，取音高离参考最近的（音高过线的自然排在前面），再看最大一处多念／漏念、字错率；
     一条音色都没过线，就取音色相似度最高的（调用方标"音色需人工听"）。没有音高、音色把关时和原来的挑法完全一样。
@@ -1646,7 +1719,9 @@ def pick_take(takes, qc=True, extra=None):
     再比事实错几处（fact_issues），少的赢。只排在音色、音高超线、语速这几道线后面，所以"要不要再录"的判断和以前一样，
     只在都过了线的几条里换挑法；关掉时和以前逐字一样。
     12-28 加（只有 MiMo 会有）：只差英文名没念准的，"需不需要重录"这一位算不需要，在 fact_issues 里算事实错——音高超线会拦住出刊、
-    整期听着像换了人，个别英文名不会，所以先保音高、再比英文名。"""
+    整期听着像换了人，个别英文名不会，所以先保音高、再比英文名。
+    2027-01-02 加 zh_first（只有小米单人播客传真）："事实错几处"那一位换成 zh_issues 的几位，中文念错、漏念、数字不符先比，英文名最后比。
+    late(x)（2027-01-02 加，只有小米单人播客传）：排在上面这些后面、音高离参考多远前面，小的赢；现在是接缝超线多少。"""
     any_ok = any(not timbre_failed(x) for x in takes if not x.get("废条"))
     has_rate = any(x.get("语速判") for x in takes)      # 第十轮：量了语速才多看两样——音高有没有超出、语速要不要重录（没量时和原来一样）
     facts = bool(qc) and pick_facts_switch()[0]
@@ -1661,7 +1736,8 @@ def pick_take(takes, qc=True, extra=None):
         r = (bool((x.get("音高") or {}).get("超出")), rate_failed(x)) if has_rate else ()
         w = (bool(x.get("废条")),)
         if facts:          # 12-12：音高超线（没量语速时补上这一位）之后、音高离参考多远之前，先比事实错几处
-            r = (r if has_rate else (bool((x.get("音高") or {}).get("超出")),)) + (fact_issues(x["qc"]),)
+            r = (r if has_rate else (bool((x.get("音高") or {}).get("超出")),)) + (zh_issues(x["qc"]) if zh_first else (fact_issues(x["qc"]),))
+        r += (late(x),) if late else ()
         if any_ok:
             return (b[0],) + w + e + (timbre_failed(x),) + r + (dev, b[1], b[2])
         return (b[0],) + w + e + (-((x.get("音色") or {}).get("相似度") or 0.0),) + r + (dev, b[1], b[2])
@@ -1705,7 +1781,7 @@ def _resolve_ref(pitch_ref, cfg, rate_ref=None):
     return {"音高Hz": float(pitch_ref), "语速": rate_ref, "来自": "调用时给的"}
 
 
-def _pitch_measure(ref, gate, chk=None, rate_target=None, text=None, slow_only=False):
+def _pitch_measure(ref, gate, chk=None, rate_target=None, text=None, slow_only=False, plain=None):
     """每一条配完要量的：音高（有参考才量）、音色（有音色把关才量，用原始块）、语速（第十轮：给了 rate_target 才量，
     字数 ÷ 去首尾静音秒数，和目标比，见 tempo_decision）。都没有就返回 None。"""
     has_pitch = bool(ref and ref.get("音高Hz"))
@@ -1721,7 +1797,7 @@ def _pitch_measure(ref, gate, chk=None, rate_target=None, text=None, slow_only=F
             out["音色"] = chk.segment(tk["raw"])
         if rate_target:
             secs = trimmed_seconds(tk["raw"])
-            out["语速判"] = tempo_decision(Q.speech_rate(spoken(text), secs), rate_target, slow_only=slow_only)
+            out["语速判"] = tempo_decision(Q.speech_rate(spoken(text), secs), rate_target, slow_only=slow_only, plain=plain)
         return out
     return m
 
@@ -2081,6 +2157,8 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
     gate = gate or Q.gate_settings()
     taker = _Taker(ledger, fresh, qc, retakes, log, gate, patching)
     taker.total, taker.weights = len(chunks), [ch["est_seconds"] for ch in chunks]
+    taker.solo = patching and cfg.engine == "mimo"       # 命令行录播客才传 patching；视频旁白也走这里，不传
+    taker.seam = taker.solo and seam_switch()
     if qc:
         _asr2_note(log)
     qc_rows, finals, kept = [], [], []
@@ -2140,9 +2218,12 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
         if tempo:
             rref = ref if (ref and ref.get("语速")) else (Q.reference_for(ccfg) or {})
             rate_target = round(rref["语速"] * rate_coef(ch), 3) if rref.get("语速") else None
+        easy = taker.solo and bool(host and rate_target) and styles[ch["section"]][1]["情绪词"] in TONE_RATE_WORDS and tone_rate_switch()
+        taker.rate_tries = TONE_RATE_TRIES if easy else None
         takes, best, info = taker.series(ccfg, ch["text"], ch["est_seconds"], tag, ch["index"] + 1,
                                          _pitch_measure(ref, gate, chk, rate_target, ch["text"],
-                                                        slow_only=cfg.engine == "mimo" and slow_only_switch()))
+                                                        slow_only=cfg.engine == "mimo" and slow_only_switch(),
+                                                        plain=rref["语速"] if easy else None))
         if Q.needs_listen(best["qc"]):
             log(f"    ⚠ {tag} 重录后仍不理想，先用第{best['take']}条，需人工复听")
         # 后期：转 24k 单声道（语速微调时同时变速）→ 去首尾静音 →（句子级找平）→ 统一响度
@@ -2174,6 +2255,7 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
                         **_gate_fields(best, info, ref),
                         **({"语速微调": dict(rd, 为语速再录=(info or {}).get("为语速再录", 0), 用了变速=f or 1.0)}
                            if rate_target else {}),
+                        **({"接缝": dict(best["接缝"], 换章=ch["chapter"] != chunks[ch["index"] - 1]["chapter"])} if best.get("接缝") else {}),
                         **({"句子级找平": pinfo["找平"]} if "找平" in pinfo else {}),
                         **({"备用后期变速": bt} if bt else {}),
                         "_ref": dict(ref, 语速=round(ref["语速"] * bt, 2)) if (bt and ref and ref.get("语速")) else ref,
@@ -2195,6 +2277,13 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
         news["语速微调"] = {"设置": tempo_settings(), "变速的块": [r["块"] for r, t in zip(qc_rows, rs)
                                                             if (t.get("用了变速") or 1.0) != 1.0],
                         "为语速重录次数": sum(t.get("为语速再录", 0) for t in rs)}
+    if taker.seam:
+        ss = [(r["块"], r["接缝"]) for r in qc_rows if r.get("接缝")]
+        high = [{"块": f"{n - 1}→{n}", "高半音": s["比前一段收尾高半音"], "换章": s["换章"]} for n, s in ss if s["超线"]]
+        news["接缝"] = {"超过几个半音算突兀": Q.SEAM_LINE_ST, "量了几处": sum(s["比前一段收尾高半音"] is not None for _, s in ss), "超线": high,
+                      "因接缝换了一条的块": [n for n, s in ss if "不看接缝会选第几条" in s]}
+        log(f"  接缝：量了 {news['接缝']['量了几处']} 处，超过 {Q.SEAM_LINE_ST:g} 个半音的 {len(high)} 处"
+            + ("：" + "、".join(f"块{h['块']} 高 {h['高半音']}{'（换章）' if h['换章'] else ''}" for h in high) if high else ""))
     if tiers:
         news["停顿分层"] = tiers_rec
     if dur_rec:

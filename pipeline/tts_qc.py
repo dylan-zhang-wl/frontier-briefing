@@ -2264,6 +2264,35 @@ def semitones(hz, ref_hz):
     return 12 * math.log2(hz / ref_hz)
 
 
+SEAM_VOICED_S = (1.0, 1.5)       # 接缝两边各取多长的有声音来比（秒）；两种都量，取差得少的
+SEAM_LOOK_S = 6.5                # 往里最多看这么多秒
+SEAM_LINE_ST = 5.0               # 后一段开口比前一段收尾高过这么多个半音，算突兀。见 seam_rise
+
+
+def edge_pitch(src, end=False, sr=SR):
+    """一条录音开口（end=True 是收尾）的音高：(最靠边 1.0 秒有声的中位数 Hz, 1.5 秒的)；有声不够长的那个是 None。
+    按有声的时长取、不按钟表的时长：句间停顿、清辅音不算，不然 2 秒里有时只有 0.3 秒量得到，换个窗能差四五个半音。"""
+    import numpy as np
+    x = read_audio(src, sr) if isinstance(src, (str, Path)) else np.asarray(src, dtype=np.float64)
+    n = int(SEAM_LOOK_S * sr)
+    f = f0_track(x[-n:] if end else x[:n], sr)
+    v = f[~np.isnan(f)] if len(f) else f
+    out = []
+    for s in SEAM_VOICED_S:
+        k = int(round(s / 0.02))
+        out.append(float(np.median(v[-k:] if end else v[:k])) if len(v) >= k else None)
+    return tuple(out)
+
+
+def seam_rise(tail, head):
+    """后一段开口（head）比前一段收尾（tail）高几个半音，都是 edge_pitch 的结果；量不到返回 None，不判。两种窗取差得少的：
+    两种都高才算高，一个字扬起来不算。
+    线定在 5（2027-01-02）：小米一段里头的长停顿（句末、段末，119 处，同一把尺子）前后差 97.5% 在 3.7 以内、最大 5.2；
+    接缝两期共 25 处，01-01 晚试录听着突兀的那处 5.8，其余最大 3.8（01-01 那期只剩带底乐的成片，是在那上面量的；12-30 两种都有，量出来多数差半个以内，有一处差 1.6）。谷歌 12-30 那期量得到的 11 处里有 5 处超 5，别拿这条线去量谷歌。"""
+    vs = [semitones(h, t) for t, h in zip(tail or (), head or ()) if t and h]
+    return min(vs) if vs else None
+
+
 def speech_rate(text, seconds):
     """语速：字／秒（一个汉字、一个英文词、一个数字位各算一个，和对稿同一种数法；秒数是去掉首尾静音后的整段）。"""
     return len(tokens(text)) / seconds if seconds else None
