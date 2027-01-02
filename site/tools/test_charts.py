@@ -377,5 +377,18 @@ process.stdout.write(JSON.stringify({html: all(r.node), kinetic: !!r.kinetic, ba
         self.assertNotIn("之前", self.build("dumbbell", {"start": 0, "frm": dict(a, v=None), "to": b})["html"])      # 有这一头、没有数，也算缺
 
 
+@unittest.skipUnless(shutil.which("node"), "没有 node")
+class GlueCites(unittest.TestCase):
+    """01-02：引用小标和前面那一小段粘住不换行（app.js 的 glueCites）。"Hardware）[9]"隔着右括号没粘住，窄卡片里小标单独掉行，第 16 步不过。"""
+
+    def test_what_is_glued(self):
+        src = APP.read_text(encoding="utf-8")
+        line = re.search(r"var m = (/.*/)\.exec\(prev\.data\);", src[src.index("function glueCites()"):]).group(1)
+        want = {"出自 Tom’s Hardware）": "Hardware）", "机器人 CloudRobo-WM1.2": "WM1.2", "一共 41 个": "个", "他说“可以”。": "以”。", "接近 30%": "30%", "末尾有空格 ": None}
+        js = "const r=%s;console.log(JSON.stringify(%s.map(x=>(r.exec(x)||[null])[0])))" % (line, json.dumps(list(want), ensure_ascii=False))
+        got = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(dict(zip(want, got)), want)
+
+
 if __name__ == "__main__":
     unittest.main()
