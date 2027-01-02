@@ -328,7 +328,7 @@ class AcceptListen(unittest.TestCase):
                 if label == "听这一段转写核对":
                     (d / "logs" / "听这一段_转写核对.json").write_text(json.dumps(jt, ensure_ascii=False), encoding="utf-8")
                     return 0, ""
-                return 0, {"截图自检": "", "上标": '390 {"lonely": []}', "听这一段": LISTEN_OUT}[label]
+                return 0, {"截图自检": "", "上标": '390 {"lonely": []}', "卡片出框": '{"w": 390, "lang": "zh", "cards": 1, "out": []}', "听这一段": LISTEN_OUT}[label]
             c = SimpleNamespace(issue=d, p=lambda x: d / x, env={}, run=run, py=lambda *a: ["py"] + [str(x) for x in a],
                                 state=SimpleNamespace(step=lambda k: {"附加": {"播客": "带音效"}} if k == "web" else None))
             with mock.patch.object(common, "SWITCH_FILE", Path(t) / "没有.json"), mock.patch.dict(os.environ, {}, clear=False):

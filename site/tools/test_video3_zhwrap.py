@@ -507,5 +507,82 @@ class Glue2(unittest.TestCase):
             self.br("约 2 万 4 千篇里露了面", "off")
 
 
+class Glue3(unittest.TestCase):
+    """2027-01-02 加（zh_breaks.py 文件头第 7 条，环境变量 FD_ZH_WRAP_GLUE3）：正反问"能不能"不拆开，只拿掉换行点。
+    01-01 网页今日一词"能｜不能不寄"：BudouX 和 jieba 都在"能"后面切。断行工具用假的（切法照抄那天的），没装 budoux 也能跑。"""
+
+    def br(self, chunks, value="on"):
+        import zh_breaks
+
+        class P:
+            parse = staticmethod(lambda seg: chunks)
+
+        class J:
+            cut = staticmethod(lambda seg, HMM=True: chunks)
+
+        with mock.patch.object(zh_breaks, "_parser", P), mock.patch.object(zh_breaks, "_jieba", J), \
+                mock.patch.dict(os.environ, {"FD_ZH_WRAP_GLUE3": value, "FD_ZH_WRAP_GLUE": "off", "FD_ZH_WRAP_GLUE2": "off"}):
+            return zh_breaks.phrase_breaks("".join(chunks)).split("\u200b")
+
+    def test_a_not_a(self):
+        self.assertEqual(self.br(["里", "写了", "什么、", "能", "不能不寄，", "车主", "说了算。"]), ["里", "写了", "什么、", "能不能不寄，", "车主", "说了算。"])
+        for a in (["会", "不会", "涨价"], ["有", "没有", "漏洞"], ["要不", "要", "续费"], ["可", "不可以", "退"]):
+            self.assertEqual(len(self.br(a)), 2, a)
+
+    def test_others_stay(self):
+        for a in (["能", "不", "上传"], ["模型", "不会", "说话"], ["他们", "不", "知道"], ["不能", "不寄"], ["一", "不是", "二"]):
+            self.assertEqual(self.br(a), a)                                          # 不是正反问的照旧能断
+
+    def test_off(self):
+        a = ["能", "不能不寄，", "车主"]
+        self.assertEqual(self.br(a, "off"), a)
+
+
+SUB_JS = r"""
+import { createRequire } from 'module'; import { pathToFileURL } from 'url'; import fs from 'fs';
+const { chromium } = await import(pathToFileURL(process.argv[2]).href); const inp = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const b = await chromium.launch({ channel: 'chrome', headless: true }); const p = await (await b.newContext({ viewport: { width: 1400, height: 800 } })).newPage(); const out = [];
+for (const c of inp.cases) {
+  await p.setContent('<!doctype html><meta charset="utf-8"><style>' + inp.css + '</style><body style="margin:0"><div class="v3p ' + c.cls + '" style="position:relative;width:' + c.w + 'px;height:600px;--u:' + c.w / 100 + 'px;--v3-body:\'PingFang SC\',sans-serif"><div class="v3sub"><p class="v3wb"></p></div></div>');
+  out.push(await p.evaluate(t => { const P = document.querySelector('.v3sub p'); P.innerHTML = t.split('').map(ch => ch === '|' ? '\u200b' : '<i>' + ch + '</i>').join('');
+    const L = []; let y = null; P.querySelectorAll('i').forEach(e => { const r = e.getBoundingClientRect(); if (y === null || Math.abs(r.top - y) > 6) { L.push(''); y = r.top; } L[L.length - 1] += e.textContent; });
+    const s = document.querySelector('.v3sub').getBoundingClientRect(), R = document.querySelector('.v3p').getBoundingClientRect(); return { L, l: s.left - R.left, r: R.right - s.right }; }, c.t));
+}
+console.log(JSON.stringify(out)); await b.close();
+"""
+
+
+class SubWide(unittest.TestCase):
+    """2027-01-02 加（FD_SUB_WIDE，数据标记 subwide）：字幕条用得上写好的最大宽度，01-01 第 87–91 秒那句不再甩下一个"问题。"。"""
+    LINE = "安全|研究|机构 Mooth 报告|了 ChatGPT 桌面|应用|的|这个|问题。"
+
+    def test_switch(self):
+        import video3_storyboard as SB
+        src = (TOOLS / "video3_build.py").read_text(encoding="utf-8")
+        for v, want in (("", True), ("on", True), ("off", False), ("关", False)):
+            with mock.patch.dict(os.environ, {"FD_SUB_WIDE": v}):
+                self.assertEqual(SB.sub_wide_on(), want, v)
+        self.assertRegex(src, r'if SB\.sub_wide_on\(\):[^\n]*\n\s+data\["subwide"\] = True\n')
+        self.assertRegex(JS.read_text(encoding="utf-8"), r"v\.subwide \? ' subwide' : ''")
+
+    @unittest.skipUnless(can_browse(), "没有 node / Playwright / Chrome")
+    def test_lines(self):
+        long = self.LINE + "|同一周|另一家|公司|也|为|两起|隐私|事件|道了歉，|还说|会|改。"
+        cases = [{"cls": c, "w": w, "t": t} for c in ("", "subwide") for w, t in ((1280, self.LINE), (1280, long))]
+        with tempfile.TemporaryDirectory() as d:
+            js, data = Path(d) / "s.mjs", Path(d) / "in.json"
+            js.write_text(SUB_JS, encoding="utf-8")
+            data.write_text(json.dumps({"css": CSS.read_text(encoding="utf-8"), "cases": cases}), encoding="utf-8")
+            r = subprocess.run(["node", str(js), PW, str(data)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        old, old_long, new, new_long = json.loads(r.stdout)
+        self.assertEqual(old["L"][-1], "问题。", old)                                # 证明测得到老毛病
+        self.assertEqual(len(new["L"]), 1, new)
+        self.assertEqual(len(new_long["L"]), 2, new_long)                            # 真放不下时折成差不多长的两行
+        self.assertGreater(len(new_long["L"][1]), len(new_long["L"][0]) * .6, new_long)
+        for x in (new, new_long):
+            self.assertGreaterEqual(min(x["l"], x["r"]), 1280 * .07 - 1, x)          # 左右还留着 7%
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

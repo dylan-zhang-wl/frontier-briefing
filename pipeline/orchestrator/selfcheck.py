@@ -208,6 +208,9 @@ def build(issue, steps, costs, month, image_lines, now):
         L.append("- 视频：老路那一版（导演环节没做：%s）" % (m.group(1) if m else dr_skip))
     else:
         L.append("- 视频：老路那一版（%s）" % ("导演环节没做" if st("video").get("状态") else "第 14 步没跑"))
+    nf = facts_line(vid)
+    if nf:
+        L.append("- " + nf)
     ov = overlap_line(vid)
     if ov:
         L.append("- " + ov)
@@ -222,6 +225,19 @@ def build(issue, steps, costs, month, image_lines, now):
         r = st(key)
         L.append("| %d | %s | %s | %s |" % (no, name, r.get("状态") or "没跑", _cut(r.get("说明"), 140).replace("|", "／") or "—"))
     return "\n".join(L) + "\n"
+
+
+def facts_line(vid):
+    """导演旁白查事实（2027-01-02 加，开关"导演旁白查事实"）：第 14 步记的 附加.视频导演.旁白查事实。没有这一项（开关关着、旁白没归导演、
+    用的不是导演版）返回空字符串，自检.md 和以前逐字一样。vid：第 14 步的"附加"。"""
+    d = (vid or {}).get("视频导演")
+    k = d.get("旁白查事实") if isinstance(d, dict) else None
+    if not isinstance(k, dict):
+        return ""
+    rows = [str(x) for x in k.get("条") or []]
+    if not rows:
+        return "旁白查事实：0 处（导演写的旁白对过事件卡原文：地名机构、开场日期、限定词、审读补的判断；没响不等于没错）"
+    return "旁白查事实（只提醒，审片时逐条对原文）：%d 处——%s" % (len(rows), "；".join(_cut(x, 90) for x in rows[:5]))
 
 
 def overlap_line(vid):

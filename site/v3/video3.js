@@ -254,6 +254,21 @@
     '  vec3 c = uCol * (uGlow * dash + head * 2.4);',
     '  gl_FragColor = vec4(c, uFade * (0.82 + 0.18 * dash));', '#include <fog_fragment>', '}'
   ].join('\n');
+  // 照片后面的线不画到照片前面（2027-01-02，环境变量 FD_PHOTO_FRONT，默认开，组装数据写 photofront 时才起作用；没写和改之前逐像素一样）：
+  // 照片按透明物体画、不写深度，线（renderOrder 2）又排在照片（0）后面画，照片背后的航线、上一章时间轴的轨就盖到整屏照片上
+  // （12-31 第 78–85 秒）。让照片写深度会改掉景深那一道，整张图的清晰度跟着变；改线的先后，照片前面那几张玻璃卡里的线也跟着变。
+  // 所以只在线自己的着色器里判断：从镜头看过去，这一点的视线先穿过一张照片（圆角、溶解到哪都按照片自己的算法），就按照片的不透明度
+  // 淡掉。PF_N：同一时刻最多管几张照片；uPM 把镜头坐标换成照片自己的坐标，uPQ 是宽、高、溶解到哪、淡入淡出。
+  var PF = false, PF_N = 4;
+  var FLOW_V_PF = FLOW_V.replace('varying vec2 vUv;', 'varying vec2 vUv; varying vec3 vMV;').replace('gl_Position =', 'vMV = mvPosition.xyz; gl_Position =');
+  var FLOW_F_PF = FLOW_F.replace('varying vec2 vUv;', ['varying vec2 vUv; varying vec3 vMV; uniform mat4 uPM[' + PF_N + ']; uniform vec4 uPQ[' + PF_N + '];', NOISE,
+    'float pfHide(mat4 m, vec4 q){ if (q.w < 0.004 || q.z < 0.001) return 0.0; vec3 c = m[3].xyz, f = (m * vec4(vMV, 1.0)).xyz;',
+    '  if (c.z < 0.0 || f.z > -0.02) return 0.0;',                                       // 镜头在照片背面、或线在照片前面：不管
+    '  vec2 p = mix(c.xy, f.xy, c.z / (c.z - f.z)), b = q.xy * 0.5, e = abs(p) - b + 0.45; float d = length(max(e, 0.0)) + min(max(e.x, e.y), 0.0) - 0.45;',
+    '  if (d > 0.0) return 0.0; vec2 uv = p / q.xy + 0.5; float n = fbm(uv * vec2(3.2, 1.8) + 3.1) * 0.85 + uv.x * 0.15;',
+    '  return (1.0 - smoothstep(q.z - 0.025, q.z + 0.025, n)) * q.w; }'].join('\n'))
+    .replace('gl_FragColor = vec4(c, uFade * (0.82 + 0.18 * dash));',
+      'float keep = 1.0; for (int i = 0; i < ' + PF_N + '; i++) keep *= 1.0 - pfHide(uPM[i], uPQ[i]); gl_FragColor = vec4(c, uFade * (0.82 + 0.18 * dash) * keep);');
   // 地面：点阵地图、每片下面的光斑；左右两半各一块（地图对折时分开）
   var GROUND_V = ['varying vec3 vW; varying vec3 vL;', '#include <fog_pars_vertex>',
     'void main(){ vL = position; vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;', '#include <fog_vertex>', '}'].join('\n');
@@ -586,10 +601,26 @@
   };
   W.flowMat = function (col, o) {
     o = o || {};
-    return new THREE.ShaderMaterial({
+    var m = new THREE.ShaderMaterial({
       uniforms: this.fogU({ uCol: { value: col.clone() }, uReveal: { value: o.reveal != null ? o.reveal : 0 }, uFrom: { value: 0 }, uFade: { value: 1 }, uDash: { value: o.dash || 0 },
         uFlow: { value: 0 }, uGlow: { value: o.glow || 1.6 }, uHead: { value: o.head != null ? o.head : 1 } }),
-      vertexShader: FLOW_V, fragmentShader: FLOW_F, transparent: true, depthWrite: false, fog: true
+      vertexShader: PF ? FLOW_V_PF : FLOW_V, fragmentShader: PF ? FLOW_F_PF : FLOW_F, transparent: true, depthWrite: false, fog: true
+    });
+    if (PF) { var q = this.photoOcc(); m.uniforms.uPM = { value: q.m }; m.uniforms.uPQ = { value: q.q }; }      // 所有的线共用一份（每帧在 photoFront 里更新）
+    return m;
+  };
+  W.photoOcc = function () {
+    if (!this._occ) { this._occ = { m: [], q: [] }; for (var i = 0; i < PF_N; i++) { this._occ.m.push(new THREE.Matrix4()); this._occ.q.push(new THREE.Vector4()); } }
+    return this._occ;
+  };
+  // 每一帧：这一刻看得见的照片，位置和显影进度交给线的着色器
+  W.photoFront = function () {
+    var o = this.photoOcc(), cam = this.camera, n = 0;
+    o.q.forEach(function (q) { q.set(1, 1, 0, 0); });
+    this.photos.forEach(function (p) {
+      var u = p.material.uniforms; if (n >= PF_N || !u.uReady.value || u.uReveal.value <= 0.001 || u.uFade.value <= 0.004) return;
+      p.updateWorldMatrix(true, false);
+      o.m[n].copy(p.matrixWorld).invert().multiply(cam.matrixWorld); o.q[n].set(p.userData.w, p.userData.h, u.uReveal.value, u.uFade.value); n++;
     });
   };
   W.coreMat = function (col, k) {
@@ -788,6 +819,7 @@
         var portrait = sw < sh, wpx = lb.fitW * ppu, hpx = lb.fitH * ppu;
         if (portrait && !lb.tight) { var k = Math.max(1, sw * (lb.fitH ? 0.9 : 0.86) / wpx); wpx *= k; hpx = lb.fitH ? 0 : 0; if (ch && ch.classList.contains('v3machine-box')) hpx = wpx * 900 / 1600; }
         if (ch) { ch.style.width = wpx.toFixed(1) + 'px'; ch.style.height = hpx ? hpx.toFixed(1) + 'px' : ''; }
+        if (ch && lb.uw) ch.style.setProperty('--u', (wpx * lb.uw).toFixed(3) + 'px');   // 01-02：计数模板的高卡，字号跟着卡片宽度走
         if (LG && lb.lgFit) lgFit(ch);      // 11-22：压图对比卡放不下才收紧（见文件头 LG②）
       }
     }
@@ -1768,6 +1800,11 @@
 
   /* ---- 玻璃卡片：标题、一个大数字、1–4 根对比条（条长只是示意） ----
    * 11-07 补（都只在写了才有）：photo 压在配图上（卡片收小、站在图的右半边）；src_tag 卡片顶上的出处签；bars[].val 对比条末尾的数（如"1""约 3"）。 */
+  // 章首大图跟上旁白（2027-01-02，环境变量 FD_PHOTO_LEAD，默认开，组装数据写 photolead 时才起作用；没写和改之前逐像素一样）：
+  // 压在配图上的对比卡是一章的第一块时，镜头落点原来只看卡片（show + 0.9），配图说到得再早，镜头也在路上慢慢飞
+  // （12-31"训练"一章 73.6 秒说到图，镜头 81.9 秒才到；"加密"一章 44.8 秒说到，48.3 秒到）。现在配图说到后 PL_LAND 秒到，
+  // 配图正好溶解完。没写配图时刻的（按 show − 0.3 出）算出来和原来一样；章中的不动：前一张卡还在讲，提前走会切掉它。
+  var PL = false, PL_LAND = 1.2;
   TPL.compare_panel = {
     ext: [5, 5], panel: true, extPhoto: [13.8, 5.0],
     startT: function (b) { return bt(b, 'show', firstT(b)); },
@@ -1805,7 +1842,11 @@
         o.last = Math.max(lastBar, kT || 0, ftEl ? fT : 0);
       }
     },
-    cams: function (b) { return [{ t: b._.o.show + 0.9, s: b._.shS, dur: 1.5, ease: 'io', arc: 6 }]; },
+    cams: function (b) {
+      var t = b._.o.show + 0.9;
+      if (PL && b._.first && b._.o.ovpT != null) t = Math.min(t, b._.o.ovpT + PL_LAND);      // 01-02：章首的配图说到了，镜头就要到（见 PL）
+      return [{ t: t, s: b._.shS, dur: 1.5, ease: 'io', arc: 6 }];
+    },
     settle: function (b) { return b._.o.last + 1.0; },
     explore: function (b) { return [1, b._.shS]; }
   };
@@ -2142,12 +2183,15 @@
     startT: function (b) { return bt(b, 'head', bt(b, 'show', firstT(b))); },
     build: function (b) {
       var g = b._.g, pal = this.pal, L = this.P.L, Z = b._.o, geo = b.geo || null;
-      var PW = 17, PH = 9.4, M = Math.max(1, Math.min(120, Math.round(+(b.count || {}).value || 1))), K = Math.max(0, Math.min(M - 1, Math.round(+(b.except || {}).value || 0)));
+      // 01-02（数据写了 tallybelow）：大字挪到地图下面。竖屏（tall）改成上下排：地图、大字、州名、方阵、出处，玻璃卡跟着变高，
+      // 字才放得大——并排的老样子在手机上（播放器宽约 358 像素）州名、出处只有 5.4 像素，州名多一点就伸出玻璃卡
+      var bl = !!this.P.v.tallybelow, tall = bl && this.P.sw < this.P.sh;
+      var PW = 17, PH = !tall ? 9.4 : (geo && geo.outline ? 19 : 11), cy = PH / 2 + 0.7, M = Math.max(1, Math.min(120, Math.round(+(b.count || {}).value || 1))), K = Math.max(0, Math.min(M - 1, Math.round(+(b.except || {}).value || 0)));
       Z.M = M; Z.K = K;
       Z.panel = new THREE.Mesh(new THREE.PlaneGeometry(PW, PH), this.panelMat(PW, PH, { radius: 0.6, alpha: pal.dark ? 0.42 : 0.55, edgeGlow: 0.9 }));
-      Z.panel.position.set(0, 5.4, 0); Z.panel.material.uniforms.uFade.value = 0; g.add(Z.panel); this.glass.push(Z.panel);
-      b._.shA = this.bshot(b, [0, 5.4, 0], 0, 4, PW * 1.16, PH * 1.2, { pk: 1 });   // 竖屏也装下整张卡（不裁两边）
-      var cols = M <= 10 ? M : (M <= 24 ? 6 : (M <= 49 ? 7 : (M <= 80 ? 10 : 12)));
+      Z.panel.position.set(0, cy, 0); Z.panel.material.uniforms.uFade.value = 0; g.add(Z.panel); this.glass.push(Z.panel);
+      b._.shA = this.bshot(b, [0, tall ? cy - 0.5 : cy, 0], 0, 4, PW * 1.16, PH * 1.2, { pk: 1 });   // 竖屏也装下整张卡（不裁两边）；高卡稍微抬高，不压字幕
+      var cols = M <= 10 ? M : (tall ? (M <= 48 ? 16 : (M <= 80 ? 20 : 24)) : (M <= 24 ? 6 : (M <= 49 ? 7 : (M <= 80 ? 10 : 12))));
       var cells = ''; for (var i = 0; i < M; i++) cells += '<i data-k="' + i + '"></i>';
       var map = '';
       if (geo && geo.outline) {
@@ -2159,21 +2203,27 @@
       }
       var lit = (geo && geo.lit) || [], rg = S2(b.region, L) || '';
       // 点亮的州名写在轮廓下面一行；大字里已经写了这几个州就不重复
-      var sn = lit.map(function (s0) { return tx(s0.n, L); }).filter(function (x) { return x && rg.indexOf(x) < 0; }).join(L === 'en' ? ', ' : '、');
-      var html = '<div class="v3tally' + (map ? '' : ' nomap') + '">' + (b.head ? '<div class="hd">' + esc(S2(b.head, L)) + '</div>' : '') +
+      var sn = lit.map(function (s0) { return tx(s0.n, L); }).filter(function (x) { return x && rg.indexOf(x) < 0; });
+      if (bl) {   // 州名一个个包起来，换行只在顿号后面（原来会断成"堪｜萨斯州"）；太多了列到放得下为止，后面写"等"（点亮的州地图上都有）
+        var lim = tall ? (M > 48 ? 20 : 60) : 120, used = 0, n0 = 0;
+        while (n0 < sn.length && (used += sn[n0].length * (L === 'en' ? 0.52 : 1) + 1) <= lim) n0++;
+        sn = sn.slice(0, n0).map(function (x, i) { return '<span>' + esc(x) + (i < n0 - 1 ? (L === 'en' ? ',' : '、') : (n0 < sn.length ? (L === 'en' ? ', etc.' : '等') : '')) + '</span>'; }).join(L === 'en' ? ' ' : '<wbr>');
+      } else sn = esc(sn.join(L === 'en' ? ', ' : '、'));
+      var html = '<div class="v3tally' + (map ? (bl ? ' below' : '') : ' nomap') + (tall ? ' tall' : '') + '">' + (b.head ? '<div class="hd">' + esc(S2(b.head, L)) + '</div>' : '') +
         '<div class="bd2"><div class="mp">' + map + (rg ? '<div class="rg' + (rg.replace(/\s/g, '').length > (L === 'en' ? 14 : 7) ? ' long' : '') + '" data-p="rg">' + emph(rg) + '</div>' : '') +
-        (sn ? '<div class="sn" data-p="sn">' + esc(sn) + '</div>' : '') + '</div>' +
+        (sn ? '<div class="sn" data-p="sn">' + sn + '</div>' : '') + '</div>' +
         '<div class="gw"><div class="cl" data-p="cl">' + emph(S2((b.count || {}).label, L), true) + '</div>' +
         '<div class="grid" style="--cols:' + cols + '">' + cells + '</div>' +
         '<div class="lgd">' + (b.lit ? '<span data-p="lo"><i class="k on"></i>' + esc(S2(b.lit, L)) + '</span>' : '') +
         (K && (b.except || {}).label ? '<span data-p="lx"><i class="k ex"></i>' + esc(S2(b.except.label, L)) + '</span>' : '') + '</div></div></div>' +
         (b.note ? '<div class="ft">' + esc(S2(b.note, L)) + '</div>' : '') + '</div>';
-      Z.lb = this.label(html, { obj: Z.panel, at: V3(0, 0, 0.05), shot: b._.shA, min: 0.3, max: 1.6, fitW: PW * 0.94, fitH: PH * 0.92 });
+      Z.lb = this.label(html, { obj: Z.panel, at: V3(0, 0, 0.05), shot: b._.shA, min: 0.3, max: 1.6, fitW: PW * 0.94, fitH: PH * (tall ? 0.96 : 0.92), tight: tall });
+      if (tall) Z.lb.uw = 0.024;      // --u ＝ 卡片宽的 2.4%（手机上约 7 像素，和 1.95cqw 一样）：更宽的竖屏、转成横屏以后，字和卡片的比例都不变
       var root = Z.lb.el;
       Z.cells = root.querySelectorAll('.grid i'); Z.ln = root.querySelector('path.ln'); Z.fill = root.querySelector('path.fill');
       Z.bd = root.querySelector('path.bd'); Z.lits = root.querySelectorAll('path.lit');
       this.shadow(PW * 1.1, 4, g, 0, 0.6, 0.9);
-      b._.enterAt = V3(-PW / 2, 1, 0); b._.exitAt = V3(PW / 2 - 2, 1, 0); b._.headAt = V3(0, 10.4, 0);
+      b._.enterAt = V3(-PW / 2, 1, 0); b._.exitAt = V3(PW / 2 - 2, 1, 0); b._.headAt = V3(0, PH + 1, 0);
     },
     tl: function (b, a) {
       var Z = b._.o, c = b._.c, hd = bt(b, 'head', null), show = bt(b, 'show', hd != null ? hd + 0.6 : c.vs + 0.6);
@@ -3189,6 +3239,7 @@
     });
     // 标志小签轻轻浮动（按时间算；减少动态效果时不动）
     (this.floaters || []).forEach(function (lb) { if (lb.a > 0.003) lb.at.y = lb.bob.y + (P.rm ? 0 : Math.sin(t * 1.15 + lb.bob.ph) * lb.bob.amp); });
+    if (PF) this.photoFront();                   // 01-02：照片后面的线不画到照片前面（见 PF）
     this.updateLabels();
     if (this.tlPops) this.tlPopFrame();          // 结合式：时间轴日子上弹出的截图（分镜没写 ticks[].shot 时没有这一步）
   };
@@ -3240,6 +3291,8 @@
     CS = !!this.v.cardsync;              // 11-21：卡片数值跟着旁白出（见 OVP_Z 上面 CS 的说明）
     CC = !!this.v.cardcue;               // 12-08：对比卡的数在收卡前出齐（见 CC 的说明）
     LG = !!this.v.layoutguard;           // 11-22：画面防叠压（见文件头 LG）
+    PF = !!this.v.photofront;            // 01-02：照片后面的线不画到照片前面（见 PF 的说明）
+    PL = !!this.v.photolead;             // 01-02：章首大图跟上旁白（见 PL 的说明）
     LX = !!this.v.lineexit;              // 12-26：换章收线（见文件头 LX）
     this.duration = +this.v.duration || 1;
     this.t = 0; this.base = 0; this.at = 0; this.playing = false; this.started = false; this.ended = false;
@@ -3284,7 +3337,7 @@
   P.build = function () {
     var T = this.T, self = this, d = this.v, L = this.L;
     this.root.innerHTML =
-      '<div class="v3p' + (L === 'en' ? ' en' : '') + '" tabindex="0" role="region">' +
+      '<div class="v3p' + (L === 'en' ? ' en' : '') + (this.v.subwide ? ' subwide' : '') + '" tabindex="0" role="region">' +
         '<div class="v3stage">' +
           '<canvas class="v3gl" aria-hidden="true"></canvas>' +
           '<div class="v3poster" aria-hidden="true"></div>' +

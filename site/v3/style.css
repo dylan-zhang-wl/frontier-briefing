@@ -347,13 +347,13 @@ sup.cite a:hover, sup.cite a.on { background: rgb(var(--accent-rgb) / .14); }
 .numt .cover:focus-visible { outline-offset: -3px; border-radius: var(--r-lg); }
 .num-k { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 5px; font: 500 13.5px/1.2 var(--font-ui); color: var(--ink-3); }
 .num-v { margin: 6px 0 2px; color: var(--ink); }
-.num-vv { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 0 5px; white-space: nowrap; }
+.num-vv { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 5px; white-space: nowrap; }   /* 一行放不下时单位换到下一行，不出框（2027-01-02；放得下时和原来一样） */
 /* v3.1：大数字改用 Times New Roman，字号比 v3 小约 27%（电脑 80→58px，手机小卡 36→27px），层次不变 */
 .num-v .cnt { font: 400 clamp(27px, 16.5cqi, 58px)/1 var(--font-figure); letter-spacing: -.01em; font-variant-numeric: lining-nums tabular-nums; }
 .num-v .sym { font: 400 clamp(19px, 10.5cqi, 38px)/1 var(--font-figure); color: var(--ink); }
 .num-v .sym.pre { margin-right: -2px; }
 .num-v .sym.suf { margin-left: -3px; }   /* “%”贴着数字 */
-.num-v .u { font: 700 clamp(13px, 4.6cqi, 17px)/1 var(--font-title); color: var(--ink-2); }
+.num-v .u { font: 700 clamp(13px, 4.6cqi, 17px)/1 var(--font-title); color: var(--ink-2); white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
 /* “约”排成小字，贴在数字左下 */
 .num-v .approx { font: 500 clamp(12px, 3.8cqi, 14px)/1 var(--font-ui); color: var(--ink-3); margin-right: 1px; }
 .num-v .arr { flex: none; align-self: center; width: clamp(15px, 6cqi, 22px); height: clamp(15px, 6cqi, 22px); margin-right: 3px; color: var(--accent-hi); }
@@ -531,8 +531,10 @@ html.static .stage.auto .pg.on .pg-fill { transform: scaleX(.42); }
 .srcline { font: 400 14px/1.4 var(--font-ui); color: var(--ink-3); }
 .srcline sup.cite { font-size: .9em; vertical-align: .3em; }
 .kn { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
-.kn-i { border-radius: 14px; padding: 11px 13px; background: var(--inset); border: 1px solid var(--hair); }
-.kn-i b { display: block; font: 700 20px/1.15 var(--font-title); color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kn-i { border-radius: 14px; padding: 11px 13px; background: var(--inset); border: 1px solid var(--hair); container-type: inline-size; }
+/* 值的字号：--w 是这个值大约几个字宽（app.js 的 figText 算）。放得下就是 --fs；放不下先缩到 16px，还不够就在 figText 留的地方换行（2027-01-02：原来不许换行，长的日期区间压住旁边的卡） */
+.kn-i b { --fs: 20px; display: block; font: 700 clamp(16px, calc(100cqi / var(--w, 1)), var(--fs))/1.15 var(--font-title); color: var(--ink); font-variant-numeric: tabular-nums;
+  white-space: normal; word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance; }
 .kn-i span { display: block; font: 400 13px/1.45 var(--font-ui); color: var(--ink-3); margin-top: 4px; }
 
 /* 图表面板 */
@@ -983,7 +985,7 @@ html.js:not(.static) .wtl:not(.in) .wtl-panels { opacity: 0; }
   .frow .fx { padding-left: 8px; }
   .frow .ft { font-size: 17px; }
   .side { padding: 16px 14px 14px; }
-  .kn-i b { font-size: 18px; }
+  .kn-i b { --fs: 18px; }
   .term-card { border-radius: 24px; }
   .ref { grid-template-columns: 38px minmax(0, 1fr); padding: 12px 6px 12px 4px; }
   .srct { padding: 18px 18px; }

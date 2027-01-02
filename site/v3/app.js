@@ -41,7 +41,7 @@
     if (comma) s = s.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
     return s;
   };
-  var fmtNum = function (v) { return String(+(+v).toFixed(2)); };
+  var fmtNum = function (v) { return String(+(+v).toPrecision(10)); };   // 2027-01-02：稿子里是几位就写几位（原来只留两位，0.003 会写成 0），只去掉浮点误差
   var hasCJK = function (s) { return /[㐀-鿿]/.test(s); };
 
   var ICON = {
@@ -452,11 +452,33 @@
     else if (st.kind === 'headline' && hasVid()) a += '<span class="btn sm off" aria-disabled="true">' + ICON.film + esc(t('watch_seg')) + '<span class="t">' + esc(t('watch_none')) + '</span></span>';
     return a || extra ? '<div class="acts">' + a + (extra || '') + '</div>' : '';
   }
+  // 预告看板、时间线的日期（2027-01-02）：组装时整个日期粘在一起，栏窄放不下就会在"1 月｜1 日"中间硬断；年后面让它可以断
+  function dateBr(s) { return String(s == null ? '' : s).replace(/年[ \u00a0](?=\d)/g, '年 '); }
+  // 数字卡的值（2027-01-02）：在哪里可以断行、大约几个字宽（style.css 的 .kn-i b 按它缩字：放得下就是原来的 20 像素一行，
+  // 放不下先缩到 16，再不够就换行）。数字和单位粘住；"至"后面、"年"和月份之间可以断，"万亿个词元"这种在量词后面断。
+  function figText(v) {
+    var s = String(v == null ? '' : v).trim(), NB = '\u00a0', ZW = '\u200b';
+    if (/[\u3400-\u9fff]/.test(s)) {
+      s = s.replace(/ +/g, NB).replace(/年\u00a0(?=\d)/g, '年 ').replace(/([至到、，；→])(\u00a0?)(?=[^\s])/g, function (m, c, sp, i) {
+        return i && !/[不达]/.test(s.charAt(i - 1)) ? c + (sp ? ' ' : ZW) : m;      // “不到 10%”“达到 3 亿”不拆
+      }).replace(/(\d\u00a0?[十百千万亿]*[个名家人份台张枚次篇条块颗种款项位辆座])(?=[\u3400-\u9fff]{2})/g, '$1' + ZW);
+    } else {
+      s = s.replace(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)([a-z]*\.?) (?=\d)/g, '$1$2' + NB)
+        .replace(/(\d) (?=(?:thousand|million|billion|trillion|percent|[kmb]n?)\b)/gi, '$1' + NB).replace(/\b([A-Z]{2,3}|No\.) (?=\d)/g, '$1' + NB);
+    }
+    var w = 0;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charAt(i);
+      w += c === ZW ? 0 : /[\u2e80-\u9fff\uff00-\uff60\u3000-\u303f]/.test(c) ? 1 : /[\s.,:;'ijlftr()/|-]/.test(c) ? .32 : /[%—mwMW]/.test(c) ? .95 : /[A-Z]/.test(c) ? .7 : .5;
+    }
+    return { s: s, w: Math.max(1, Math.ceil(w * 10) / 10) };
+  }
   function numbersGrid(nums) {
     if (!nums || !nums.length) return '';
     return '<div class="kn">' + nums.map(function (n) {
       var v = lang === 'en' && n.value_en ? n.value_en : n.value;
-      return '<div class="kn-i"><b>' + esc(v) + '</b><span>' + esc(pick(n, 'label')) + citeTag(n.cite) + '</span></div>';
+      var f = figText(v);
+      return '<div class="kn-i"><b style="--w:' + f.w + '">' + esc(f.s) + '</b><span>' + esc(pick(n, 'label')) + citeTag(n.cite) + '</span></div>';
     }).join('') + '</div>';
   }
   function srcLine(st) { return st.sources && st.sources.length ? '<p class="srcline">' + esc(t('sources_of')) + ' ' + cites(st.sources) + '</p>' : ''; }
@@ -717,7 +739,7 @@
     if (c.type === 'timeline') {
       inner = '<div class="tl" data-tl><div class="tl-line"><i></i></div><ol>' + c.items.map(function (x, k) {
         var cls = x.future ? 'future' : (x.today ? 'today' : 'past');
-        return '<li class="' + cls + '" style="--k:' + k + '"><span class="dt" aria-hidden="true"></span><span class="w">' + esc(pick(x, 'when')) + '</span><span class="x">' + esc(pick(x, 'text')) + citeTag(x.cite) + '</span></li>';
+        return '<li class="' + cls + '" style="--k:' + k + '"><span class="dt" aria-hidden="true"></span><span class="w">' + esc(dateBr(pick(x, 'when'))) + '</span><span class="x">' + esc(pick(x, 'text')) + citeTag(x.cite) + '</span></li>';
       }).join('') + '</ol></div>';
     } else {
       inner = '<div class="chart" data-chart="' + esc(cid) + '" style="height:' + chartH(c) + 'px" role="img" aria-label="' + esc(pick(c, 'title')) + '"></div>';
@@ -728,7 +750,7 @@
   }
   function chartH(c) {
     var narrow = window.innerWidth < 640;
-    if (c.type === 'dumbbell') return 270;
+    if (c.type === 'dumbbell') return 270 + Math.max(0, (c.rows || []).length - 2) * 116;   // 2027-01-02：第三行起每行加高（原来写死 270，三行的图最后一行被切掉）
     if (c.type === 'graph') return narrow ? 300 : 330;
     if (c.type === 'steps') return 190;
     if (c.type === 'bars') return c.compact ? 140 : Math.max(200, c.items.length * 34 + 20);
@@ -960,7 +982,7 @@
     var st = S(w.story), det = st && st.kind === 'teaser', open = !!UI.wdet[k];
     var btns = (det ? '<button class="btn sm" type="button" data-act="wdet" data-k="' + k + '" aria-expanded="' + open + '" aria-controls="wd-' + k + '">' + esc(t(open ? 'w_less' : 'w_more')) + '</button>' : '') +
       (st && !det ? '<button class="btn sm" type="button" data-act="go" data-id="' + esc(w.story) + '">' + esc(t('go_story')) + ' · ' + esc(kindLabel(st.kind)) + ICON.go + '</button>' : '');
-    return '<p class="wp-meta"><span class="st ' + esc(w.status) + '">' + esc(t('w_' + w.status)) + '</span><span class="wp-when">' + esc(pick(w, 'when')) + '</span></p>' +
+    return '<p class="wp-meta"><span class="st ' + esc(w.status) + '">' + esc(t('w_' + w.status)) + '</span><span class="wp-when">' + esc(dateBr(pick(w, 'when'))) + '</span></p>' +
       '<p class="w-text">' + esc(pick(w, 'text')) + cites(w.cite) + '</p>' +
       (btns ? '<div class="acts">' + btns + '</div>' : '') +
       (det ? '<div class="w-det" id="wd-' + k + '"' + (open ? '' : ' hidden') + '>' + paras(st['body_' + lang]) + whyBox(st) + actions(st) + '</div>' : '');
@@ -974,7 +996,7 @@
       var on = k === cur, cls = 'wn st-' + esc(w.status) + (on ? ' on' : '') + (k < cur ? ' done' : '') + (k < N - 1 && W[k + 1].status === 'rumor' ? ' to-rumor' : '');
       var inner = (k < N - 1 ? '<i class="wn-seg" aria-hidden="true"></i>' : '') +
         '<span class="wn-dot" aria-hidden="true">' + (multi ? '<svg class="wn-ring" viewBox="0 0 36 36"><circle cx="18" cy="18" r="16"/></svg>' : '') + '</span>' +
-        '<span class="wn-when">' + esc(pick(w, 'when')) + '</span><span class="wn-st">' + esc(t('w_' + w.status)) + '</span>';
+        '<span class="wn-when">' + esc(dateBr(pick(w, 'when'))) + '</span><span class="wn-st">' + esc(t('w_' + w.status)) + '</span>';
       return multi ? '<button class="' + cls + '" type="button" role="tab" id="wn-' + k + '" aria-controls="wp-' + k + '" aria-selected="' + on + '" tabindex="' + (on ? 0 : -1) + '" style="--k:' + k + '">' + inner + '</button>'
         : '<div class="' + cls + '" style="--k:0">' + inner + '</div>';
     }).join('');
@@ -1185,52 +1207,126 @@
       extraCssText: 'border-radius:12px;box-shadow:0 12px 30px rgba(0,0,0,.16);max-width:280px;white-space:normal;backdrop-filter:blur(16px);' }, o.tooltip || {});
     return o;
   }
+  // —— 2027-01-02：图表数据缺一头、缺数、特别大小、有负数时也要画得对（组装程序先整理一遍，往期数据直接到这里，所以这里也挡） ——
+  var isN = function (v) { return typeof v === 'number' && isFinite(v); };
+  var _cv = null;
+  function labW(s, px, wt) {
+    if (_cv === null) { try { _cv = document.createElement('canvas').getContext('2d') || false; } catch (e) { _cv = false; } }
+    if (_cv) { _cv.font = (wt || 400) + ' ' + px + 'px ' + SANS; return _cv.measureText(s).width; }
+    var w = 0; for (var i = 0; i < s.length; i++) w += /[\u2e80-\u9fff\u3000-\u303f\uff00-\uff60]/.test(s.charAt(i)) ? px : px * .56;
+    return w;
+  }
+  // 图上的名字超过 max 像素就在词和词之间断行（中文整词不拆、标点不落到行首）；放得下的原样返回。最多 n 行，再长的末尾用省略号（悬停能看全）
+  function wrapLab(s, px, max, n, wt) {
+    s = String(s == null ? '' : s).replace(/[\u200b\u2060]/g, '');
+    if (labW(s, px, wt) <= max) return s;
+    var seg = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter('zh', { granularity: 'word' }) : null, tk = [];
+    (s.match(/[\u2e80-\u9fff\u3000-\u303f\uff00-\uff60]+|\s+|[^\s\u2e80-\u9fff\u3000-\u303f\uff00-\uff60]+/g) || []).forEach(function (r) {
+      if (!/[\u2e80-\u9fff\u3000-\u303f\uff00-\uff60]/.test(r)) { tk.push(r); return; }
+      (seg ? Array.from(seg.segment(r), function (x) { return x.segment; }) : r.split('')).forEach(function (x) { tk.push(x); });
+    });
+    for (var i = 1; i < tk.length; i++) {
+      if (/^[，。、；：！？）」』》”’…%]/.test(tk[i]) || /[（「『《“‘]$/.test(tk[i - 1])) { tk[i - 1] += tk[i]; tk.splice(i, 1); i--; }
+    }
+    var fill = function (m) {
+      var q = [''];
+      tk.forEach(function (x) { var k = q.length - 1; if (q[k] && labW((q[k] + x).trim(), px, wt) > m) q.push(x.trim()); else q[k] += x; });
+      return q.map(function (x) { return x.trim(); }).filter(Boolean);
+    };
+    var L = fill(max), m = max, q;
+    // 最后一行只剩一两个字：行数不变的前提下收窄一点，让上一行匀几个字下来
+    while (L.length > 1 && labW(L[L.length - 1], px, wt) < max * .35 && (m -= max * .05) > max * .6) { q = fill(m); if (q.length === L.length) L = q; else break; }
+    if (n && L.length > n) { L = L.slice(0, n); L[n - 1] += '…'; }
+    return L.join('\n');
+  }
+  function labMax(list, px, wt) { return Math.max.apply(null, [0].concat(list.map(function (s) { return Math.max.apply(null, String(s).split('\n').map(function (x) { return labW(x, px, wt); })); }))); }
+  // 纵轴：三格，格距取 1、1.5、2、2.5、3、4、5、6、8 的整十倍，最高的数上面留一成多给标签（100 → 120，每格 40，和原来写死的一样）
+  function axis3(hi, lo) {
+    var raw = Math.max(hi * 1.12, 0) / 3 || (lo < 0 ? -lo / 3 : .4), mag = Math.pow(10, Math.floor(Math.log10(raw))), q = raw / mag, st = 10;
+    [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8].some(function (x) { if (q <= x + 1e-9) { st = x; return true; } return false; });
+    st = +(st * mag).toPrecision(6);
+    return { max: hi > 0 || lo >= 0 ? +(st * 3).toPrecision(6) : 0, min: lo < 0 ? -st * Math.ceil(-lo * 1.12 / st) : 0, step: st };
+  }
   function unitFmt(v, unit, en, full) {
     var n = fmtNum(v);
-    if (en) return unit === '$B' ? '$' + n + 'bn' : unit === '$T' ? '$' + n + 'tn' : n + unit;   // v3.2：英文数字统一 bn / tn
+    if (en && /^[$€£¥]/.test(unit)) {   // 货币符号写在数字前面（2027-01-02；原来单位写成 $tn、$M 的登成 3$tn）；v3.2：英文数字统一 bn / tn
+      return v < 0 ? '-' + unitFmt(-v, unit, en, full) : unit.charAt(0) + n + (unit === '$B' ? 'bn' : unit === '$T' ? 'tn' : unit.slice(1));
+    }
+    if (en) return n + unit;
     return full ? n + ' ' + unit : n;
   }
   function optDumbbell(c, el, P) {
     var en = lang === 'en', H = 92, top = 24, gap = 24, narrow = el.offsetWidth < 420;
     var grid = [], xAxis = [], yAxis = [], series = [];
-    c.rows.forEach(function (r, i) {
-      var unit = en ? r.unit_en : r.unit_zh, p0 = r.points[0], k = p0.v && p0.v_en != null ? p0.v_en / p0.v : 1;
-      var cat = pick(r, 'label'), V = function (p) { return en && p.v_en != null ? p.v_en : p.v; };
-      var from = r.points.filter(function (p) { return p.role === 'from'; })[0], to = r.points.filter(function (p) { return p.role === 'to'; })[0];
-      grid.push({ left: narrow ? 58 : 72, right: 26, top: top + i * (H + gap), height: H });
-      var mx = +(r.max * (en ? k : 1)).toFixed(4), raw = mx / 3.2, mag = Math.pow(10, Math.floor(Math.log10(raw))), nr = raw / mag;
-      xAxis.push({ gridIndex: i, type: 'value', min: 0, max: mx, interval: (nr < 1.5 ? 1 : nr < 3.5 ? 2.5 : nr < 7.5 ? 5 : 10) * mag,
-        axisLabel: { color: P.ink3, fontSize: 11, showMaxLabel: false, formatter: function (v) { return unitFmt(v, unit, en, false); } },
+    var rows = c.rows.map(function (r) { return { r: r, pts: (r.points || []).filter(function (p) { return isN(p.v); }) }; }).filter(function (x) { return x.pts.length; });
+    var names = rows.map(function (x) { return wrapLab(pick(x.r, 'label'), 13, Math.max(50, el.offsetWidth * .3), 4, 600); });
+    var tall = 0, left = narrow ? 58 : 72, nw = labMax(names, 13, 600); if (nw + 8 > left) left = Math.ceil(nw) + 12;   // 名字放不下才把左边让宽
+    rows.forEach(function (x, i) {
+      var r = x.r, pts = x.pts, unit = (en ? r.unit_en : r.unit_zh) || '', p0 = pts.filter(function (p) { return p.v && isN(p.v_en); })[0], k = p0 ? p0.v_en / p0.v : 1;
+      var cat = names[i], V = function (p) { return en && isN(p.v_en) ? p.v_en : p.v; };
+      var from = pts.filter(function (p) { return p.role === 'from'; })[0], to = pts.filter(function (p) { return p.role === 'to'; })[0];
+      grid.push({ left: left, right: 26, top: top + i * (H + gap), height: H });
+      var hi = Math.max.apply(null, pts.map(V)), lo = Math.min.apply(null, pts.map(V));
+      var mx = isN(r.max) && r.max > 0 ? +(r.max * (en ? k : 1)).toFixed(4) : 0;
+      if (!mx || mx < hi) mx = +(hi * 1.15).toPrecision(4) > 0 ? +(hi * 1.15).toPrecision(4) : (lo < 0 ? 0 : 1);
+      var raw = (mx - Math.min(0, lo)) / 3.2, mag = Math.pow(10, Math.floor(Math.log10(raw))), nr = raw / mag, iv = (nr < 1.5 ? 1 : nr < 3.5 ? 2.5 : nr < 7.5 ? 5 : 10) * mag;
+      xAxis.push({ gridIndex: i, type: 'value', min: lo < 0 ? -iv * Math.ceil(-lo * 1.08 / iv) : 0, max: mx, interval: iv,
+        axisLabel: { color: P.ink3, fontSize: 11, showMaxLabel: false, hideOverlap: true, formatter: function (v) { return unitFmt(v, unit, en, false); } },
         splitLine: { lineStyle: { color: P.grid } }, axisLine: { show: false }, axisTick: { show: false } });
+      // 每个点的字默认放上面、to 放下面；同一行还有别的点、字会挨上时：下面空着就放下面，不空就抬高一层
+      var lo0 = xAxis[i].min, pxw = (el.offsetWidth - left - 26) / (mx - lo0), at = [[], [], []];
+      var place = pts.map(function (p) {
+        var w = Math.max(labW(pick(p, 'label'), 11.5), labW(unitFmt(V(p), unit, en, true), 12.5, 700)) / 2 + 3, x = (V(p) - lo0) * pxw, z = p.role === 'to' ? 1 : 0;
+        var free = function (q) { return at[q].every(function (o) { return Math.abs(o[0] - x) >= o[1] + w; }); };
+        if (p.role === 'mark' && !free(0)) z = free(1) ? 1 : 2;
+        at[z].push([x, w]); if (z === 2) tall = 8; return z;
+      });
       yAxis.push({ gridIndex: i, type: 'category', data: [cat], axisLabel: { color: P.ink, fontSize: 13, fontWeight: 600 }, axisLine: { lineStyle: { color: P.line } }, axisTick: { show: false } });
       // 有前有后才画连线；只有一个数（比如"两次预测不变"）就只画点（2026-12-30：少了一头整张图空白，当天没出刊）
       if (from && to) series.push({ type: 'line', xAxisIndex: i, yAxisIndex: i, silent: true, symbol: 'none', z: 1, data: [[V(from), cat], [V(to), cat]],
         lineStyle: { width: 6, cap: 'round', color: P.accLine },   // 纯色：SVG 里水平线配渐变会整条消失
         animationDuration: 1100, animationEasing: 'cubicOut' });
       series.push({ type: 'scatter', xAxisIndex: i, yAxisIndex: i, z: 3, animationDelay: function (idx) { return 450 + idx * 220; },
-        data: r.points.map(function (p) {
+        data: pts.map(function (p, j) {
           var mark = p.role === 'mark', col = mark ? P.ink3 : (p.role === 'from' ? P.muted : P.acc);
           return { value: [V(p), cat], name: pick(p, 'label'), cite: p.cite, unit: unit, symbolSize: mark ? 12 : 17,
             itemStyle: { color: mark ? P.bg : col, borderColor: mark ? P.ink3 : P.bg, borderWidth: mark ? 1.5 : 2.5, borderType: mark ? 'dashed' : 'solid' },
-            label: { show: true, position: p.role === 'to' ? 'bottom' : 'top', distance: 7, color: mark ? P.ink3 : P.ink2, fontSize: 11.5, lineHeight: 15, align: 'center',
+            label: { show: true, position: place[j] === 1 ? 'bottom' : 'top', distance: place[j] === 2 ? 39 : 7, color: mark ? P.ink3 : P.ink2, fontSize: 11.5, lineHeight: 15, align: 'center',
               formatter: pick(p, 'label') + '\n{v|' + unitFmt(V(p), unit, en, true) + '}', rich: { v: { fontWeight: 700, fontSize: 12.5, color: p.role === 'to' ? P.acc : P.ink } } } };
         }) });
     });
+    grid.forEach(function (g) { g.top += tall; });                              // 有抬高的字：整体往下让一点，最上面那行才不出框
     return base({ grid: grid, xAxis: xAxis, yAxis: yAxis, series: series,
       tooltip: { trigger: 'item', formatter: function (p) { var d = p.data || {}; return '<b>' + esc(d.name) + '</b> ' + esc(unitFmt(d.value[0], d.unit, lang === 'en', true)) + '<br><span style="opacity:.75">' + srcNote(d.cite) + '</span>'; } } }, P);
   }
   // v3.2：横条图可以中英两种口径（unit_zh / pre_en + unit_en / 每条的 v_en），比如“420 亿美元”在英文页显示“$42B”；只写 unit 的老图表照旧
   function optBars(c, el, P) {
     var en = lang === 'en' && c.unit_en != null;
-    var V = function (x) { return en && x.v_en != null ? x.v_en : x.v; };
-    var F = function (v) { var u = en ? c.unit_en : (c.unit_zh != null ? c.unit_zh : (c.unit || '')); return (c.sign || '') + (en ? (c.pre_en || '') : '') + fmtNum(v) + (hasCJK(u) ? ' ' : '') + u; };
-    var items = c.items.slice().reverse(), max = Math.max.apply(null, c.items.map(V));
+    var V = function (x) { return en && isN(x.v_en) ? x.v_en : x.v; };
+    var F = function (v) { var u = en ? c.unit_en : (c.unit_zh != null ? c.unit_zh : (c.unit || '')); if (en && !c.pre_en && /^[$€£¥]/.test(u)) return (c.sign || '') + unitFmt(v, u, true); return (c.sign || '') + (en ? (c.pre_en || '') : '') + fmtNum(v) + (hasCJK(u) ? ' ' : '') + u; };
+    var items = c.items.filter(function (x) { return x && isN(V(x)); }).reverse(), vs = items.map(V), max = Math.max.apply(null, vs), min = Math.min.apply(null, vs);
+    // 名字最宽占一半（手机上再长就把横条挤没了），放不下的在词之间断行；行数按每条分到的高度来
+    var W = el.offsetWidth || 600, rowH = ((el.offsetHeight || 200) - 8) / Math.max(1, items.length), nl = Math.max(1, Math.floor(rowH / 15)), lim = W * .5;
+    var wrap = function () { return items.map(function (x) { return wrapLab(pick(x, 'label'), 12.5, lim); }); }, names = wrap();
+    while (lim < W * .6 && names.some(function (s) { return s.split('\n').length > nl; })) { lim += W * .02; names = wrap(); }
+    names = items.map(function (x) { return wrapLab(pick(x, 'label'), 12.5, lim, nl); });
+    var ax = { type: 'value', max: max > 0 || min >= 0 ? max * 1.12 : 0, show: false };
+    if (min < 0) {                                                               // 有负数：往左画，左边留出写数的地方
+      var pw = Math.max(120, W - 78 - labMax(names, 12.5)), room = Math.min(pw * .5, labMax(vs.filter(function (v) { return v < 0; }).map(F), 12, 600) + 12);
+      ax.min = min - room * (ax.max - min) / (pw - room);
+    }
+    // 右边留给数字的地方：平常 64 像素够用（最长那条后面还空着一成），数字带长单位时按字宽让出来
+    var lw = labMax(vs.filter(function (v) { return v >= 0; }).map(F), 12, 600) + 9, free = W - 14 - labMax(names, 12.5), right = min < 0 ? 64 : Math.max(64, Math.ceil((lw - free * .107) / .893));
     return base({
-      grid: { left: 6, right: 64, top: 4, bottom: 4, containLabel: true },
-      xAxis: { type: 'value', max: max * 1.12, show: false },
-      yAxis: { type: 'category', data: items.map(function (x) { return pick(x, 'label'); }), axisLabel: { color: P.ink2, fontSize: 12.5 }, axisTick: { show: false }, axisLine: { lineStyle: { color: P.line } } },
+      grid: { left: 6, right: right, top: 4, bottom: 4, containLabel: true },
+      xAxis: ax,
+      yAxis: { type: 'category', data: names, axisLabel: { color: P.ink2, fontSize: 12.5 }, axisTick: { show: false }, axisLine: { lineStyle: { color: P.line } } },
       series: [{ type: 'bar', barWidth: '58%', cursor: 'pointer',
-        data: items.map(function (x) { return { value: V(x), story: x.story, item: x, itemStyle: { color: x.hl ? P.acc : P.muted, borderRadius: [0, 6, 6, 0] } }; }),
+        data: items.map(function (x) {
+          var d = { value: V(x), story: x.story, item: x, itemStyle: { color: x.hl ? P.acc : P.muted, borderRadius: V(x) < 0 ? [6, 0, 0, 6] : [0, 6, 6, 0] } };
+          if (V(x) < 0) d.label = { position: 'left' };
+          return d;
+        }),
         label: { show: true, position: 'right', fontSize: 12, fontWeight: 600, color: P.ink, formatter: function (p) { return F(p.value); } },
         animationDuration: 1000, animationDelay: function (i) { return (items.length - i) * 70; } }],
       tooltip: { trigger: 'item', formatter: function (p) {
@@ -1240,39 +1336,71 @@
     }, P);
   }
   function optSteps(c, el, P) {
-    var en = lang === 'en', money = function (v) { return en ? '$' + v : v + ' ' + c.unit_zh; };
-    var s = { type: 'line', step: 'middle', data: c.items.map(function (x) { return x.v; }), symbol: 'circle', symbolSize: 9,
+    var en = lang === 'en', V = function (x) { return en && isN(x.v_en) ? x.v_en : x.v; };
+    var money = function (v) {
+      var u = en ? (c.unit_en == null ? '$' : c.unit_en) : (c.unit_zh != null ? c.unit_zh : (c.unit || ''));
+      if (!en) return u ? v + ' ' + u : String(v);
+      if (v < 0 && /^[$€£¥]/.test(u)) return '-' + money(-v);
+      return /^\$[BT]$/.test(u) ? unitFmt(v, u, true) : /^[$€£¥]/.test(u) ? u.charAt(0) + v + u.slice(1) : v + (/^[a-z]{2}/i.test(u) ? ' ' : '') + u;
+    };
+    var items = c.items.filter(function (x) { return x && isN(V(x)); }), bv = c.base && isN(V(c.base)) ? V(c.base) : null, all = items.map(V).concat(bv == null ? [] : [bv]);
+    var ax = axis3(Math.max.apply(null, all), Math.min.apply(null, all));        // 2027-01-02：跟着数据走（原来写死到 120，12-23 那张 999 美元飞出图外）
+    // 横轴的名字：一格放不下时在词之间断行，都要显示（原来放不下就隐掉一半）
+    var cell = ((el.offsetWidth || 600) - 20 - labMax([ax.max, ax.min].map(function (v) { return en ? money(v) : String(v); }), 11) - 8) / Math.max(1, items.length);
+    var names = items.map(function (x) { return pick(x, 'label'); }), tight = labMax(names, 11.5) > cell - 6;
+    if (tight) names = names.map(function (s) { return wrapLab(s, 11.5, cell - 6, 4); });
+    var s = { type: 'line', step: 'middle', data: items.map(V), symbol: 'circle', symbolSize: 9,
       lineStyle: { color: P.acc, width: 2.5 }, itemStyle: { color: P.acc, borderColor: P.bg, borderWidth: 2 },
       areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: P.accSoft }, { offset: 1, color: 'rgba(0,0,0,0)' }] } },
       label: { show: true, position: 'top', color: P.ink, fontWeight: 600, fontSize: 11.5, formatter: function (p) { return money(p.value); } },
       animationDuration: 1300 };
-    if (c.base) s.markLine = { silent: true, symbol: 'none', data: [{ yAxis: c.base.v, label: { formatter: pick(c.base, 'label'), position: 'insideStartTop', color: P.ink2, fontSize: 11 }, lineStyle: { color: P.ink3, type: 'dashed', width: 1.4 } }] };
+    if (bv != null) s.markLine = { silent: true, symbol: 'none', data: [{ yAxis: bv, label: { formatter: pick(c.base, 'label'), position: 'insideStartTop', color: P.ink2, fontSize: 11 }, lineStyle: { color: P.ink3, type: 'dashed', width: 1.4 } }] };
     return base({
       grid: { left: 6, right: 14, top: 28, bottom: 4, containLabel: true },
-      xAxis: { type: 'category', data: c.items.map(function (x) { return pick(x, 'label'); }), axisLabel: { color: P.ink2, fontSize: 11.5 }, axisTick: { show: false }, axisLine: { lineStyle: { color: P.line } } },
-      yAxis: { type: 'value', min: 0, max: 120, interval: 40, axisLabel: { color: P.ink3, fontSize: 11, formatter: function (v) { return en ? '$' + v : v; } }, splitLine: { lineStyle: { color: P.grid } } },
+      xAxis: { type: 'category', data: names, axisLabel: Object.assign({ color: P.ink2, fontSize: 11.5 }, tight ? { interval: 0, lineHeight: 14 } : {}), axisTick: { show: false }, axisLine: { lineStyle: { color: P.line } } },
+      yAxis: { type: 'value', min: ax.min, max: ax.max, interval: ax.step, axisLabel: { color: P.ink3, fontSize: 11, formatter: function (v) { v = +(+v).toPrecision(6); return en ? money(v) : v; } }, splitLine: { lineStyle: { color: P.grid } } },
       series: [s],
-      tooltip: { trigger: 'axis', formatter: function (ps) { var p = ps[0]; return '<b>' + esc(p.name) + '</b> ' + money(p.value) + '<br><span style="opacity:.75">' + srcNote(c.items[p.dataIndex].cite) + '</span>'; } }
+      tooltip: { trigger: 'axis', formatter: function (ps) { var p = ps[0]; return '<b>' + esc(p.name) + '</b> ' + money(p.value) + '<br><span style="opacity:.75">' + srcNote(items[p.dataIndex].cite) + '</span>'; } }
     }, P);
   }
+  // 关系图的节点位置：稿子写全了就照稿子。有一个没写、写出 0–100、或者几个叠在一起，就全部重新排：核心在中间，其余围一圈
+  function layNodes(nodes) {
+    var seen = {}, ns = (nodes || []).filter(function (n) { if (!n || n.id == null || seen[n.id]) return false; seen[n.id] = 1; return true; });
+    var ok = ns.every(function (n) { return isN(n.x) && isN(n.y) && n.x >= 0 && n.x <= 100 && n.y >= 0 && n.y <= 100; }) &&
+      !ns.some(function (a, i) { return ns.some(function (b, j) { return j > i && Math.abs(a.x - b.x) < 5 && Math.abs(a.y - b.y) < 5; }); });
+    if (ok) return ns;
+    var core = ns.filter(function (n) { return n.kind === 'core'; })[0], rest = ns.filter(function (n) { return n !== core; });
+    return (core ? [Object.assign({}, core, { x: 50, y: 50 })] : []).concat(rest.map(function (n, i) {
+      var a = (-150 + i * 360 / rest.length) * Math.PI / 180; return Object.assign({}, n, { x: 50 + 42 * Math.cos(a), y: 50 + 40 * Math.sin(a) });
+    }));
+  }
   function optGraph(c, el, P) {
-    var narrow = el.offsetWidth < 520;
+    var narrow = el.offsetWidth < 520, side = narrow ? 50 : 76, ns = layNodes(c.nodes), ghosts = [];
+    // 名字放不下就断行，上下多留出几行的地方
+    var names = ns.map(function (n) { return wrapLab(n[lang] || n.zh || n.en || String(n.id), narrow ? 10.5 : 12, side * 2 - 4, 3, n.kind === 'core' ? 700 : 500); });
+    var more = 14 * (Math.max.apply(null, [1].concat(names.map(function (s) { return s.split('\n').length; }))) - 1);
+    // ECharts 把节点的范围拉满整个框：排成一行（一列）时另一个方向没有范围，圆点会被拉成长条。差得太多就加两个看不见的点把范围撑开
+    var xs = ns.map(function (n) { return n.x; }), ys = ns.map(function (n) { return n.y; }), x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    var GW = Math.max(60, (el.offsetWidth || 600) - side * 2), GH = Math.max(60, (el.offsetHeight || 330) - 64 - more * 2), dx = x1 - x0, dy = y1 - y0, hid = function (id, x, y) {
+      return { name: '\u0000' + id, x: x, y: y, symbol: 'none', symbolSize: 0, label: { show: false }, tooltip: { show: false }, silent: true }; };
+    if (ns.length > 1 && dy < GH * dx / GW / 1.8) { var hy = GH * dx / GW / 2; ghosts = [hid(1, x0, (y0 + y1) / 2 - hy), hid(2, x1, (y0 + y1) / 2 + hy)]; }
+    else if (ns.length > 1 && dx < GW * dy / GH / 1.8) { var hx = GW * dy / GH / 2; ghosts = [hid(1, (x0 + x1) / 2 - hx, y0), hid(2, (x0 + x1) / 2 + hx, y1)]; }
     var col = { core: P.acc, apple: P.ink2, ali: P.ink2, feat: P.muted, ghost: P.bg };
     return base({
       tooltip: { trigger: 'item', formatter: function (p) {
         if (p.dataType === 'edge') return esc(p.data.lbl) + '<br><span style="opacity:.75">' + srcNote(p.data.cite) + '</span>';
         return '<b>' + esc(p.data.lbl) + '</b>';
       } },
-      series: [{ type: 'graph', layout: 'none', roam: false, left: narrow ? 50 : 76, right: narrow ? 50 : 76, top: 30, bottom: 34,
+      series: [{ type: 'graph', layout: 'none', roam: false, left: side, right: side, top: 30 + more, bottom: 34 + more,
         edgeSymbol: ['none', 'arrow'], edgeSymbolSize: 6,
-        data: c.nodes.map(function (n) {
-          var lb = n[lang] || n.zh, ghost = n.kind === 'ghost', core = n.kind === 'core';
+        data: ns.map(function (n, i) {
+          var lb = n[lang] || n.zh || n.en || String(n.id), ghost = n.kind === 'ghost', core = n.kind === 'core';
           return { name: n.id, x: n.x, y: n.y, lbl: lb, symbolSize: core ? (narrow ? 34 : 44) : (narrow ? 14 : 18),
-            itemStyle: { color: col[n.kind], borderColor: ghost ? P.ink3 : P.bg, borderWidth: ghost ? 1.5 : 2, borderType: ghost ? 'dashed' : 'solid', shadowBlur: core ? 18 : 0, shadowColor: P.accSoft },
-            label: { show: true, formatter: lb, position: n.y < 30 ? 'top' : 'bottom', color: ghost ? P.ink3 : P.ink, fontSize: narrow ? 10.5 : 12, fontWeight: core ? 700 : 500 } };
-        }),
-        links: c.links.map(function (l) {
-          return { source: l.s, target: l.t, lbl: l[lang] || l.zh, cite: l.cite,
+            itemStyle: { color: col[n.kind] || P.muted, borderColor: ghost ? P.ink3 : P.bg, borderWidth: ghost ? 1.5 : 2, borderType: ghost ? 'dashed' : 'solid', shadowBlur: core ? 18 : 0, shadowColor: P.accSoft },
+            label: { show: true, formatter: names[i].replace(/[{}|]/g, ' '), position: (core ? n.y - y0 > (y1 - y0) * .7 && y1 > y0 && !ghosts.length : n.y < 30) ? 'top' : 'bottom', color: ghost ? P.ink3 : P.ink, fontSize: narrow ? 10.5 : 12, fontWeight: core ? 700 : 500 } };
+        }).concat(ghosts),
+        links: (c.links || []).map(function (l) {
+          return { source: l.s, target: l.t, lbl: l[lang] || l.zh || l.en || '', cite: l.cite,
             lineStyle: { type: l.dashed ? 'dashed' : 'solid', color: l.dashed ? P.ink3 : P.acc, opacity: l.dashed ? 0.7 : 0.6, width: 1.4, curveness: 0.1 } };
         }),
         edgeLabel: { show: !narrow, formatter: function (p) { return p.data.lbl; }, fontSize: 10.5, color: P.ink2 },

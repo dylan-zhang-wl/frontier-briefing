@@ -161,16 +161,24 @@ def parse_day(s):
 
 
 def guess_date(when_zh, day):
-    """读不出 sort_date 时，从“11 月 4 日”“12 月”这类说法估一个日子（只用来排序）。"""
-    m = re.search(r"(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?", when_zh or "")
+    """从“11 月 4 日”“2027 年 12 月 31 日”“明年 3 月”“12 月”这类说法读出一个日子（只用来排先后）；读不出返回 None。
+    写了年份（或今年、明年、后年）就用那一年；没写的按出刊那一天补，月份比出刊月小的算明年（2027-01-02 改：原来不看写出来的年份）。"""
+    m = re.search(r"(?:(\d{4}|[今明后])\s*年\s*)?(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日)?", when_zh or "")
     if not m:
         return None
-    mon, d_ = int(m.group(1)), int(m.group(2) or 15)
-    y = day.year + (1 if mon < day.month else 0)
+    yr, mon, d_ = m.group(1), int(m.group(2)), int(m.group(3) or 15)
+    y = day.year + (1 if mon < day.month else 0) if not yr else int(yr) if yr.isdigit() else day.year + "今明后".index(yr)
     try:
         return date(y, mon, d_)
     except ValueError:
         return None
+
+
+def watch_disorder(watch, day):
+    """预告看板里排反的：相邻两条能读出日子、后一条却更早，返回 [(后一条, 前一条)]。“下周”“第四季度”没法比，跳过。"""
+    dated = [(w.get("when_zh"), guess_date(w.get("when_zh"), day)) for w in watch]
+    dated = [x for x in dated if x[1]]
+    return [(b[0], a[0]) for a, b in zip(dated, dated[1:]) if b[1] < a[1]]
 
 
 def find_podcast(issue):
@@ -265,11 +273,42 @@ def tidy_chart(c, tag, probs=None):
         if len(items) < len(c.get("items") or []):
             warn(tag + "：有 %d 格没有数值，去掉这几格" % (len(c["items"]) - len(items)))
             c["items"] = items
+        if c.get("base") is not None and not (isinstance(c["base"], dict) and is_num(c["base"].get("v"))):
+            warn(tag + "：基准线没有数值，去掉基准线")                       # 2027-01-02：留着会整张图空白
+            c.pop("base")
+        # 中文按万、亿记，又写了英文单位，却没写英文的数：英文页会把"420 亿"写成 420
+        big = re.search(r"[万亿]", str(c.get("unit_zh") or c.get("unit") or "")) and c.get("unit_en") is not None and not re.search(r"[万亿]", str(c["unit_en"]))
+        for it in items + ([c["base"]] if c.get("base") else []):
+            if not is_num(it.get("v_en")):
+                if it.pop("v_en", None) is not None or big:
+                    probs.append("“%s”没写英文口径的数值（v_en）" % pick_label(it))
         return None if items else "一个数值都没有"
-    if c["type"] != "dumbbell":
-        return None
+    if c["type"] == "timeline":
+        items = [it for it in c.get("items") or [] if isinstance(it, dict) and (it.get("when_zh") or it.get("when_en")) and (it.get("text_zh") or it.get("text_en"))]
+        if len(items) < len(c.get("items") or []):
+            warn(tag + "：时间线有 %d 格没写时间或没写事，去掉这几格" % (len(c["items"]) - len(items)))
+            c["items"] = items
+        return None if len(items) > 1 else "时间线不到 2 格"
+    if c["type"] == "graph":
+        nodes, seen = [], set()
+        for n in c.get("nodes") or []:
+            if not isinstance(n, dict) or n.get("id") in (None, "") or n["id"] in seen:
+                warn(tag + "：关系图有节点没写编号或编号重复，去掉：%s" % str(n)[:60])
+                continue
+            seen.add(n["id"])
+            n["zh"] = n.get("zh") or n.get("en") or str(n["id"])
+            n["en"] = n.get("en") or n["zh"]
+            if n.get("kind") not in ("core", "feat", "ghost", "apple", "ali"):   # 后两个只有 10-31 样期用过
+                n["kind"] = "feat"
+            nodes.append(n)
+        if any(not (is_num(n.get(k)) and 0 <= n[k] <= 100) for n in nodes for k in "xy"):
+            warn(tag + "：关系图有节点没写位置（或不在 0–100 里），网页会自己重新排开")
+        c["nodes"], c["links"] = nodes, [l for l in c.get("links") or [] if isinstance(l, dict)]
+        return None if nodes else "一个节点都没有"
     rows = []
     for row in c.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
         name = pick_label(row)
         pts = [p for p in row.get("points") or [] if isinstance(p, dict) and is_num(p.get("v"))]
         if not pts:
@@ -292,6 +331,9 @@ def tidy_chart(c, tag, probs=None):
         top = max(abs(p["v"]) for p in pts)
         if not is_num(row.get("max")) or row["max"] < top or row["max"] <= 0:
             row["max"] = round(top * 1.15, 4) or 1
+        elif top and row["max"] > top * 20:                       # 2027-01-02：轴写得离谱地大，所有点都挤在零上；正好 20 倍的（百分制里的 5）不动
+            warn(tag + "：“%s”那一行的轴最大值 %s 比数据大 20 倍以上，按数据重算" % (name, row["max"]))
+            row["max"] = round(top * 1.15, 4)
         row["points"] = pts
         rows.append(row)
     c["rows"] = rows

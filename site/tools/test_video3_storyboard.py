@@ -830,6 +830,26 @@ class Eve1106(unittest.TestCase):
         m = SB._moments({"type": "next", "items": [{"logos": ["thinkingmachines"]}]}, {"head": 113.9, "items0": 113.9})
         self.assertEqual([(a, k) for a, _z, k in m], [(113.9, "logo")])
 
+    def test_logo_off_says_who_is_missing(self):
+        """2027-01-02：01-01 时间轴第四格写"为两起隐私事件道歉"，标志因为名字没出现被去掉，这一格就看不出是谁了。
+        去掉时要说清是哪一格、少了谁、怎么改，并记在 sb["logo_off"] 里（导演下一轮、第 14 步的提醒从这里来）。"""
+        facts = {"e002.two": {"text": "公司就两起隐私事件致歉。"}, "e002.one": {"text": "Anthropic 12 月 30 日发布说明。"}}
+        tl = {"type": "timeline", "id": "dates", "ticks": [
+            {"at": "三十日", "date": LAB("12 月 30 日", "Dec 30"), "cap": LAB("发说明", "Posts a note", "e002.one"), "logos": ["anthropic"]},
+            {"at": "同一周", "date": LAB("同一周", "Same week"), "cap": LAB("为两起隐私事件道歉", "Apologizes for two privacy incidents", "e002.two"), "logos": ["anthropic"]}]}
+        sb = {"chapters": [{"id": "switch", "kind": "story", "blocks": [copy.deepcopy(tl)]}]}
+        w = [x for x in SB.check_logos(sb, facts) if "anthropic" in x]
+        self.assertEqual(len(w), 1, w)
+        for part in ("为两起隐私事件道歉", "看不出是谁", "Anthropic"):
+            self.assertIn(part, w[0])
+        self.assertEqual(sb["logo_off"], [{"ch": "switch", "block": "dates", "name": "Anthropic", "text": "同一周，为两起隐私事件道歉"}])
+        self.assertIn("logos", sb["chapters"][0]["blocks"][0]["ticks"][0])
+        ok = copy.deepcopy(tl)
+        ok["ticks"][1]["cap"]["zh"] = "Anthropic 为两起隐私事件道歉"
+        sb = {"chapters": [{"id": "switch", "kind": "story", "blocks": [ok]}]}
+        self.assertEqual([x for x in SB.check_logos(sb, facts) if "anthropic" in x], [])
+        self.assertFalse(sb.get("logo_off"))
+
     def test_1106_contrast_fixed(self):                # 晚修以后（现在的分镜＋配完音的实际时间）：国内外章开口 3 秒内有主角，没有超过 4 秒的空档
         need_sample(self, "2026-11-06", "04_文稿/视频v3_分镜.json", "11_视频v3/video3_media.json")
         live = issue_of("2026-11-06", "04_文稿/视频v3_分镜.json") / "04_文稿" / "视频v3_分镜.json"

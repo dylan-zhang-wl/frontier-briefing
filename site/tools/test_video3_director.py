@@ -248,6 +248,21 @@ class Gaps(unittest.TestCase):
         self.assertEqual(DR.blank_note({"chapters": [{"id": "a"}]}), "")
         self.assertEqual(DR.blank_list({}), [])
 
+    def test_logo_off_note(self):
+        """2027-01-02：被去掉的标志逐条告诉导演下一轮；没有就不多说一个字。"""
+        m = {"logo_off": [{"ch": "switch", "block": "dates", "name": "Anthropic", "text": "为两起隐私事件道歉"}]}
+        self.assertEqual(DR.logo_rows(m), ["「switch」dates“为两起隐私事件道歉”看不出是谁（少了 Anthropic）"])
+        note = DR.logo_note(m)
+        for part in ("Anthropic", "为两起隐私事件道歉", "写进"):
+            self.assertIn(part, note)
+        self.assertEqual((DR.logo_note({}), DR.logo_note({"logo_off": []})), ("", ""))
+
+    def test_material_list_tells_real_logo_rule(self):
+        """素材清单原来说"旁白里出现的公司也能挂"，程序其实只看这张卡的字和它引用的原文：两边要说一样的话。"""
+        src = (Path(__file__).resolve().parent / "video3_director.py").read_text(encoding="utf-8")
+        self.assertNotIn("只挂旁白或事件卡原文里出现的公司", src)
+        self.assertIn("标志不能代替名字", src)
+
     def test_prompt_says_must_fix(self):
         txt = (Path(__file__).resolve().parents[2] / "pipeline" / "prompts" / "视频导演.md").read_text(encoding="utf-8")
         self.assertIn("**必须改**", txt.split("## 第二轮")[1].split("## 交付")[0])

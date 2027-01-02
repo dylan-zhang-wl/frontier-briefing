@@ -20,7 +20,7 @@ from .common import (DONE, FAILED, SKIPPED, WAITING, PIPE, TOOLS, PROMPTS, PROFI
                      read_json, write_json, rel, fp_file, fp_dir, key_lines, tail, running_scripts, today_utc, hours_ago,
                      gemini_price_out, episode_title, iso, motion_switch, director_switch, mimo_main, voice_name, is_mimo, dylan_google_switch, narration_switch,
                      zh_wrap_switch, excerpt_photo_switch, video_switch, bare_fix_switch, card_sync_switch,
-                     image_take_switch, layout_guard_switch, layout_check_switch, line_exit_switch, narration_wait_switch, silent_media, NARR_WAIT,
+                     image_take_switch, layout_guard_switch, layout_check_switch, line_exit_switch, narr_facts_switch, narration_wait_switch, silent_media, NARR_WAIT,
                      report_actual)
 from .ledger import usage_new_spend, chunk_spend_since, mimo_tokens_since
 
@@ -1480,7 +1480,9 @@ class Video(Step):
                 "=配图收截图卡=" + ("开" if image_take_switch()[0] else ""),
                 # 11-22：画面防叠压，同样关着记空字符串（往期不重做）。画面叠压检查只量、不改成片，不进指纹
                 "=画面防叠压=" + ("开" if layout_guard_switch()[0] else ""),
-                "=换章收线=" + ("开" if line_exit_switch()[0] else "")] + video_fp(c, self.key)    # 11-17：视频开关（做法同第 7 步）；11-15 加、同日用户定开：和整词换行同样做法，开着是空字符串（往期不重做）
+                "=换章收线=" + ("开" if line_exit_switch()[0] else ""),
+                # 2027-01-02：导演旁白查事实，默认开——开着记空字符串（往期不重做），关了记"关"
+                "=导演旁白查事实=" + ("" if narr_facts_switch()[0] else "关")] + video_fp(c, self.key)    # 11-17：视频开关（做法同第 7 步）；11-15 加、同日用户定开：和整词换行同样做法，开着是空字符串（往期不重做）
 
     def shots_plan(self, c):
         on, why = motion_switch()
@@ -1771,6 +1773,15 @@ class Video(Step):
                         "%s/结果.json 的 配音花费美元（各次 usage.json 的 合计.其中本次新花费美元）" % DIRECTOR_DIR,
                         "" if res.get("旁白") == "导演写" else "导演写的旁白最后没用上（%s），钱照记" % res.get("旁白"))
         out["提醒"] += [x for x in res.get("提醒") or [] if "旁白" in x or "复听" in x][:3]
+        facts = res.get("查事实")            # 2027-01-02：导演旁白查事实（开关关着时结果里没有这一项，这里什么都不多写）
+        if isinstance(facts, dict) and res.get("旁白") == "导演写" and res.get("状态") == "用导演版":
+            ask, warn = [list(facts.get(k) or []) for k in ("请改", "提醒")]
+            out["附加"]["旁白查事实"] = {"没改掉的": len(ask), "提醒": len(warn), "条": ask + warn}
+            fixed = res.get("查事实改过")
+            if isinstance(fixed, dict):
+                out["附加"]["旁白查事实"]["交回导演改过"] = fixed
+                out["提醒"].append("旁白查事实：有 %d 处交回导演改，%s" % (len(fixed.get("要改的") or []), fixed.get("结果") or "没写结果"))
+            out["提醒"] += ["旁白查事实（请对一下原文）：" + x for x in (ask + warn)[:8]]
         return out
 
     def director(self, c):
@@ -1832,7 +1843,7 @@ class Video(Step):
                         "＋".join(str((d.get(k) or {}).get("秒", "?")) for k in ("第一轮", "第二轮")), len(got),
                         "；旁白导演写" if res.get("旁白") == "导演写" else ("；旁白退回现行旁白" if str(res.get("旁白", "")).startswith("退回") else ""), mins),
                     (["导演改错用了一次：%s" % "、".join(res.get("改错"))] if res.get("改错") else []) + nar.get("提醒", [])
-                    + [x for x in res.get("提醒") or [] if "空档" in x][:2],             # 11-15：第二轮以后还在的空档
+                    + [x for x in res.get("提醒") or [] if "空档" in x or "标志没挂上" in x][:3],  # 11-15：第二轮以后还在的空档；01-02：去掉的标志
                     {"视频导演": dict({"结果": "用导演版", "用时分钟": round(mins, 1), "新画的图": got,
                                      "改错": res.get("改错") or [], "导演文件夹": rel(c.p(DIRECTOR_DIR))}, **nar.get("附加", {}))})
         except Exception as e:      # noqa: BLE001  导演只是锦上添花：fd 自己出错也用老路那一版
@@ -1969,7 +1980,7 @@ class Accept(Step):
     no, key, name = 16, "accept", "验收"
     timeout = 900
     check_text = ("shoot_v3（浅色、深色、手机）：无报错、不横向滚动、不缺字；首屏超过 2 MB 提醒；"
-                  "check_cites：上标不单独掉行；check_listen：'听这一段'从对的时间放；"
+                  "check_cites：上标不单独掉行；check_cards：卡片里的字超出自己的框就提醒（不挡发布）；check_listen：'听这一段'从对的时间放；"
                   "check_listen_text：'听这一段'跳到的地方转写一遍，像在讲别的条目就提醒、跳点之前已经在讲这一条也提醒（不挡发布）")
     fix_text = "任何一项不过：标'验收没过，不要发布'，停下来叫人（现在本来也不自动发布）"
 
@@ -1984,7 +1995,7 @@ class Accept(Step):
 
     def plan(self, c):
         return ["截图自检：node site/tools/shoot_v3.js <网页> 10_网页v3 10_网页v3/自检报告.json",
-                "上标：node site/tools/check_cites.js <网页>；听这一段：node site/tools/check_listen.js <网页>",
+                "上标：node site/tools/check_cites.js <网页>；卡片出框（只提醒）：node site/tools/check_cards.js <网页>；听这一段：node site/tools/check_listen.js <网页>",
                 "听这一段转写核对：$PY site/tools/check_listen_text.py <期目录> --out logs/听这一段_转写核对.json"]
 
     def run(self, c, how):
@@ -2026,6 +2037,7 @@ class Accept(Step):
             if l:
                 probs.append("%s 像素宽：%d 个上标单独掉行（%s）" % (w, len(l), "、".join(x.get("before", "")[-6:] for x in l[:3])))
         res["上标单独掉行"] = lonely
+        warns += self.cards(c, env, url, res)
         rc, out = c.run(self, ["node", TOOLS / "check_listen.js", url], "听这一段", env=env)
         lout = out
         has_pod = (c.state.step("web") or {}).get("附加", {}).get("播客", "无") != "无"
@@ -2048,6 +2060,25 @@ class Accept(Step):
         if probs:
             return R(FAILED, "验收没过 %d 项，不要发布" % len(probs), probs + warns, go_on=True)
         return R(DONE, "三种视图无报错、不横滚、不缺字；上标不掉行；" + listen_said(res, lout) + ("" if von else "（视频：关，这一期没有视频）"), warns)
+
+    def cards(self, c, env, url, res):
+        """2027-01-02 加：数字卡、今日数字里的字有没有超出自己的框（site/tools/check_cards.js，中英文 × 1440、390）。
+        只提醒，不挡发布：字压住旁边的卡难看，但不值得整期不出；检查没跑成也只提醒。"""
+        rc, out = c.run(self, ["node", TOOLS / "check_cards.js", url], "卡片出框", env=env)
+        rows = []
+        for line in out.splitlines():
+            if line.startswith('{"w":'):
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    pass
+        if rc != 0 or not rows:
+            res["卡片出框"] = "没跑成"
+            return ["卡片出框检查没跑成：" + "；".join(tail(out, 2))[:120]]
+        res["卡片出框"] = [dict(o, 宽=r["w"], 语言=r["lang"]) for r in rows for o in r.get("out") or []]
+        return ["%s 像素宽、%s：%d 张卡片的字超出自己的框（%s），会压住旁边的卡，请看一眼" % (
+                    r["w"], "中文" if r["lang"] == "zh" else "英文", len(r["out"]),
+                    "；".join("“%s”超出 %s 像素" % (o.get("text"), o.get("over")) for o in r["out"][:3])) for r in rows if r.get("out")]
 
     def listen_text(self, c, env, res):
         """11-15 加：每个'听这一段'从跳点截 20 秒播客转写一遍，和这一条、别的条目的网页文字比

@@ -293,6 +293,32 @@ def card_cue_on():
     return str(os.environ.get("FD_CARD_CUE") or "on").strip().lower() not in _OFF
 
 
+# 2027-01-02 加（12-31 审片："训练"一章开口就该出的整屏配图，晚了约 4 秒才看到）：章首大图跟上旁白。做法同 FD_CARD_CUE：
+# 只用环境变量 FD_PHOTO_LEAD 管，默认开，写 off 和改以前逐字节、逐像素一样。开着时数据多写 photolead: true，
+# 播放器让章首那一镜在配图说到后 1.2 秒内到位（video3.js 的 PL）。
+def photo_lead_on():
+    return str(os.environ.get("FD_PHOTO_LEAD") or "on").strip().lower() not in _OFF
+
+
+# 同日加（12-31 第 78–85 秒：地图航线和上一章时间轴的红线压在整屏照片上）：照片后面的线不画到照片前面。做法同上，
+# 环境变量 FD_PHOTO_FRONT，默认开；开着时数据多写 photofront: true（video3.js 的 PF）。
+def photo_front_on():
+    return str(os.environ.get("FD_PHOTO_FRONT") or "on").strip().lower() not in _OFF
+
+
+# 同日加：字幕条用得上写好的最大宽度（01-01 第 87–91 秒那句折成两行，第二行只剩"问题。"；手机竖着看时一多半字幕都折）。
+# 开着才写 subwide: true，样式在 video3.css 的 .v3p.subwide；FD_SUB_WIDE=off 和以前一样
+def sub_wide_on():
+    return str(os.environ.get("FD_SUB_WIDE") or "on").strip().lower() not in _OFF
+
+
+# 同日加，用户看过并排图定的（2027-01-01），默认开：计数模板（tally）的大字（"5 个州"）从地图中间挪到地图下面（12-31 第 32–37 秒，
+# 大字压在州界和点亮的州上看不清）；竖屏同时改成上下排、字放大（手机上州名、出处原来只有 5.4 像素）。
+# 开着才写 tallybelow: true（video3.js 的 TPL.tally、video3.css 的 .v3tally.below／.tall）；FD_TALLY_BELOW=off 和以前一样。
+def tally_below_on():
+    return str(os.environ.get("FD_TALLY_BELOW") or "on").strip().lower() not in _OFF
+
+
 # 11-22 加（画面两处叠压：分岔对照同侧小卡、压图对比卡超高）：画面防叠压。做法同上面几个，默认关；
 # pipeline/orchestrator/common.py 的 layout_guard_switch 是同一套规则，两边要一起改。
 # 开着时组装数据只多写 layoutguard: true（video3_build），播放器 site/v3/video3.js 的 LG 读它；关着不写，视频和加开关以前逐像素一样。
@@ -308,11 +334,17 @@ def layout_guard_switch():
 # pipeline/orchestrator/common.py 的 line_exit_switch 是同一套规则，两边要一起改。
 # 开着时组装数据只多写 lineexit: true（video3_build），播放器 site/v3/video3.js 的 LX 读它；关着不写，视频和加开关以前逐像素一样。
 LINE_EXIT_KEY = "换章收线"
+NARR_FACTS_KEY = "导演旁白查事实"
 
 
 def line_exit_switch():
     """换章收线（video3_build 用它决定写不写 lineexit）。返回 (开着没有, 从哪来的一句话)。默认关。"""
     return _switch("FD_LINE_EXIT", LINE_EXIT_KEY)
+
+
+def narr_facts_switch():
+    """导演旁白查事实（2027-01-02 加，video3_director 用；和 pipeline/orchestrator/common.py 的同名函数一套规则，两边要一起改）。默认开。"""
+    return _switch("FD_NARR_FACTS", NARR_FACTS_KEY, True)
 
 
 # 视频导演开关（2026-11-08 晚加；pipeline/orchestrator/common.py 的 director_switch 是同一套规则，两边要一起改）：
@@ -1573,14 +1605,24 @@ def owner_text(owner, facts, extra=None):
     return " ".join(txts)
 
 
+def owner_says(owner):
+    """一张卡上的中文字（太长截短）：提醒里用它指出是哪一格。"""
+    labels = []
+    walk_labels(owner, "x", labels)
+    t = "，".join(x for x in (str(lab.get("zh") or "").strip() for _, lab, _r in labels) if x)
+    return t[:40] + ("…" if len(t) > 40 else "")
+
+
 def _logo_lib():
     import video3_logos as LG       # 同目录：site/tools/video3_logos.py
     return LG, LG.load()
 
 
 def check_logos(sb, facts):
-    """标志小签：键要在标志库里（Simple Icons 有的自动取来），公司名要出现在这张卡上；不合格的不挂（提醒）。返回提醒。"""
-    warn = []
+    """标志小签：键要在标志库里（Simple Icons 有的自动取来），公司名要出现在这张卡上；不合格的不挂（提醒）。返回提醒。
+    因为名字没出现而去掉的，另记在 sb["logo_off"]（哪一章、哪一块、少了谁、那一格写着什么）：标志没了，那一格就看不出是谁，
+    组装把它写进 video3_media.json，导演下一轮的开场提示和第 14 步的提醒都从这里来（2027-01-02）。"""
+    warn, off = [], []
     try:
         LG, lib = _logo_lib()
     except Exception as e:  # noqa: BLE001
@@ -1613,7 +1655,11 @@ def check_logos(sb, facts):
                         warn.append("「%s」%s：标志库里没有 %s（用 site/tools/video3_logos.py 加进来），这次不挂" % (c["id"], b["id"], key))
                         continue
                     if not LG.mentioned(v, owner_text(owner if field != "logo" else extra, facts, extra if field != "logo" else None)):
-                        warn.append("「%s」%s：%s（%s）没出现在这张卡的字或引用的原文里，不挂" % (c["id"], b["id"], key, "／".join(LG.names_of(v))))
+                        name = LG.names_of(v)[0] if LG.names_of(v) else key
+                        say_ = owner_says(owner if field != "logo" else extra)
+                        warn.append("「%s」%s：%s（%s）没出现在这张卡的字或引用的原文里，不挂；这一格%s现在看不出是谁，把 %s 写进这一格的字里" % (
+                            c["id"], b["id"], key, "／".join(LG.names_of(v)), "“%s”" % say_ if say_ else "", name))
+                        off.append({"ch": c["id"], "block": b["id"], "name": name, "text": say_})
                         continue
                     keep.append(r)
                 if field == "logo":
@@ -1625,6 +1671,8 @@ def check_logos(sb, facts):
                     owner[field] = keep
                 else:
                     owner.pop(field)
+    if off:
+        sb["logo_off"] = off
     return warn
 
 

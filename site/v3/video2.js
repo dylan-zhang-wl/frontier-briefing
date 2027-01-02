@@ -183,8 +183,11 @@
 
   /* 3 哑铃图：之前的点先出现，之后的点从同一位置沿刻度滑过去，中间的差值条跟着拉开 */
   TPL.dumbbell = function (b, L, ctx) {
+    var has = function (o) { return o && typeof o.v === 'number' && isFinite(o.v) ? o : null; };
+    var F = has(b.frm), To = has(b.to), D = b.delta || null, one = !(F && To);
+    if (!F && !To) return TPL.kinetic({ title: { zh: b.label_zh, en: b.label_en, t: b.start + 0.2 }, start: b.start, end: b.end }, L, ctx);
+    if (one) { F = To = F || To; D = null; }      // 2027-01-02：只有一头就只画那一个点，不画连线和差值
     var node = el('div', 'v2b v2-db');
-    var F = b.frm, To = b.to, D = b.delta || null;
     var max = +b.max || Math.max(F.v, To.v) * 1.1;
     var X = function (v) { return clamp(v / max * 100, 0, 100); };
     var ratio = (L === 'en' && F.v_en != null && F.v) ? F.v_en / F.v : 1;
@@ -194,8 +197,8 @@
     plot.innerHTML = '<div class="db-axis"><i class="db-line"></i>' + (b.ticks || []).map(function (tk) {
       var v = tk * ratio; return '<span class="db-tk" style="left:' + X(tk) + '%"><b>' + esc(String(+v.toFixed(2))) + '</b></span>';
     }).join('') + '</div>' +
-      '<div class="db-seg" style="left:' + X(To.v) + '%;width:' + (X(F.v) - X(To.v)) + '%"></div>' +
-      '<div class="db-dot db-from" style="left:' + X(F.v) + '%"><i></i><span class="db-v num"></span><span class="db-l">' + esc(fld(F, 'label', L)) + '</span></div>' +
+      (one ? '' : '<div class="db-seg" style="left:' + X(To.v) + '%;width:' + (X(F.v) - X(To.v)) + '%"></div>' +
+      '<div class="db-dot db-from" style="left:' + X(F.v) + '%"><i></i><span class="db-v num"></span><span class="db-l">' + esc(fld(F, 'label', L)) + '</span></div>') +
       '<div class="db-dot db-to" style="left:' + X(F.v) + '%"><i></i><span class="db-v num"></span><span class="db-l">' + esc(fld(To, 'label', L)) + '</span></div>' +
       (D ? '<div class="db-delta" style="left:' + (X(F.v) + X(To.v)) / 2 + '%">' + (D.dir ? ICON[D.dir] : '') + '<span>' + esc(txt(D, L)) + '</span></div>' : '');
     node.appendChild(plot);
@@ -207,6 +210,12 @@
       A.in(q('.db-line'), b.start + 0.1, { scaleX: 0 }, 0.8, 'power2.inOut');
       Array.prototype.forEach.call(plot.querySelectorAll('.db-tk'), function (tk, k) { A.in(tk, b.start + 0.25 + k * 0.07, { yPercent: 60 }, 0.4); });
       var from = q('.db-from'), to = q('.db-to'), seg = q('.db-seg');
+      if (one) {
+        A.in(to, To.t, { scale: 0.2 }, 0.6, 'back.out(2)');
+        A.count(to.querySelector('.db-v'), pt, 0, pt ? pt.num : 0, To.t, 1.0);
+        A.in(node.querySelector('.v2src'), b.start + 0.8, null, 0.4);
+        return;
+      }
       A.in(from, F.t, { scale: 0.2 }, 0.6, 'back.out(2)');
       A.count(from.querySelector('.db-v'), pf, 0, pf ? pf.num : 0, F.t, 1.0);
       var slide = To.t + 0.3;
@@ -260,8 +269,10 @@
 
   /* 5 左右分屏：左块先出现，箭头画过去，右块的数从左块的值滚到新值，左块随之变暗 */
   TPL.split = function (b, L, ctx) {
+    var F = b.frm || b.left, To = b.to || b.right, D = b.delta, one = !(F && To);
+    if (!F && !To) return TPL.kinetic({ title: { zh: b.label_zh, en: b.label_en, t: b.start + 0.2 }, start: b.start, end: b.end }, L, ctx);
+    if (one) { F = To = F || To; D = null; }      // 2027-01-02：只有一边就只放那一块，不画箭头
     var node = el('div', 'v2b v2-sp');
-    var F = b.frm || b.left, To = b.to || b.right, D = b.delta;
     var max = +b.max || Math.max(F.v || 0, To.v || 0) || 1;
     var panel = function (o, cls) {
       var hasV = typeof o.v === 'number';
@@ -270,7 +281,7 @@
         (hasV ? '<div class="sp-bar"><i style="width:' + clamp(o.v / max * 100, 0, 100) + '%"></i></div>' : '') + '</div>';
     };
     node.appendChild(head(b, L));
-    var grid = el('div', 'sp-grid', panel(F, 'sp-a') +
+    var grid = el('div', 'sp-grid', one ? panel(F, 'sp-a') : panel(F, 'sp-a') +
       '<div class="sp-mid"><svg class="arr" viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M4 20 H92 M78 8 L94 20 L78 32"/></svg>' +
       (D ? '<span class="sp-dl">' + (D.dir ? ICON[D.dir] : '') + esc(txt(D, L)) + '</span>' : '') + '</div>' + panel(To, 'sp-b'));
     node.appendChild(grid);
@@ -281,8 +292,9 @@
       var pf = parseNum(fld(F, 'text', L)), pt = parseNum(fld(To, 'text', L));
       A.in(pa, F.t, { xPercent: -8 }, 0.6);
       if (pf) A.count(pa.querySelector('.sp-n'), pf, 0, pf.num, F.t, 0.9);
-      var ba = pa.querySelector('.sp-bar i'), bb = pb.querySelector('.sp-bar i');
+      var ba = pa.querySelector('.sp-bar i'), bb = pb && pb.querySelector('.sp-bar i');
       if (ba) { A.set(ba, { transformOrigin: 'left center' }); A.go(ba, { scaleX: 0 }, { scaleX: 1 }, F.t, 0.9, 'power3.out'); }
+      if (one) { A.in(node.querySelector('.v2src'), b.start + 0.8, null, 0.4); return; }
       var path = grid.querySelector('.arr path');
       A.set(path, { strokeDasharray: 1, strokeDashoffset: 1 });
       var ta = D && D.t != null ? D.t : (F.t + To.t) / 2;

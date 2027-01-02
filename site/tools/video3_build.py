@@ -1020,6 +1020,14 @@ def build(issue, mp3, marks, dur, al, T, titles, narr, sb, cards, facts, pl=None
     if gon:
         data["layoutguard"] = True
         say("  画面防叠压：开（%s）" % gwhy)
+    if SB.photo_lead_on():                       # 01-02：章首大图跟上旁白（video3.js 的 PL）；FD_PHOTO_LEAD=off 不写
+        data["photolead"] = True
+    if SB.photo_front_on():                      # 01-02：照片后面的线不画到照片前面（video3.js 的 PF）；FD_PHOTO_FRONT=off 不写
+        data["photofront"] = True
+    if SB.sub_wide_on():                         # 01-02：字幕条用得上写好的最大宽度，不再早早折行（FD_SUB_WIDE，off 不写）
+        data["subwide"] = True
+    if SB.tally_below_on():                      # 01-02：计数模板的大字挪到地图下面，竖屏上下排、字放大（FD_TALLY_BELOW，off 不写）
+        data["tallybelow"] = True
     # 12-26：换章收线（video3.js 读 lineexit，见那边的 LX：时间轴、分岔路的线和节点跟着自己那一章退场）。关着时不写这个键
     xon, xwhy = SB.line_exit_switch()
     if xon:
@@ -1028,6 +1036,8 @@ def build(issue, mp3, marks, dur, al, T, titles, narr, sb, cards, facts, pl=None
     js = "/* 视频 v3 场景数据 · %s · 由 site/tools/video3_build.py 生成，请勿手改 */\nwindow.FD_VIDEO3 = %s;\n" % (
         issue.name, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
     (out / "data.js").write_text(js, encoding="utf-8")
+    if sb.get("logo_off"):            # 2027-01-02：去掉的标志（那一格看不出是谁）只记在这份里，给导演和第 14 步看；播放器的 data.js 不带
+        data["logo_off"] = sb["logo_off"]
     (out / "video3_media.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
     # 本地双击打开时，浏览器不许 WebGL 读本地图片文件：把图转成 data: 地址另放一个文件（网站上用普通网址）
