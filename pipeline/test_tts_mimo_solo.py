@@ -3,6 +3,7 @@
 谷歌、周日对谈、视频旁白都不许变，所以每一样都要测"不是小米单人播客时和以前一样"。
     $PY -m unittest pipeline/test_tts_mimo_solo.py"""
 import copy
+import json
 import os
 import sys
 import tempfile
@@ -238,6 +239,137 @@ class ToneRateSeries(unittest.TestCase):
         first = dict(over=True, dev=2.0)
         self.assertEqual(self.go(None, first, latin=1), (5, {"为音高再录": 1, "为语速再录": 3}))
         self.assertEqual(self.go(1, first, latin=1), (5, {"为音高再录": 1, "为语速再录": 1, "为英文读音再录": 2}))
+
+
+LOW, HIGH = 150.0, 150.0 * 2 ** (7 / 12)            # 差 7 个半音
+
+
+def clip(*parts):
+    """(秒, 赫兹) 一段段接起来；赫兹给 0 是静音。"""
+    return T.np.concatenate([T.np.zeros(int(s * T.SR)) if not hz else T.tone(s, hz) for s, hz in parts])
+
+
+class SeamRuler(unittest.TestCase):
+    """量接缝的尺子：按有声的时长取窗，1.0 秒、1.5 秒各量一次，取差得少的那个。"""
+
+    def test_edges(self):
+        x = clip((0.5, 0), (2.0, LOW), (0.6, 0), (3.0, HIGH), (0.5, 0))
+        head, tail = Q.edge_pitch(x), Q.edge_pitch(x, end=True)
+        for got, hz in ((head, LOW), (tail, HIGH)):
+            self.assertEqual(len(got), 2)
+            for v in got:
+                self.assertAlmostEqual(Q.semitones(v, hz), 0, delta=0.1)
+        self.assertAlmostEqual(Q.seam_rise(tail, head), -7, delta=0.15)
+        self.assertAlmostEqual(Q.seam_rise(head, tail), 7, delta=0.15)
+
+    def test_smaller_of_two_windows(self):
+        """只有短窗里高、长窗里不高（一个字扬起来）：不算高。"""
+        self.assertAlmostEqual(Q.seam_rise((150.0, 150.0), (225.0, 168.4)), 2.0, delta=0.05)
+
+    def test_too_short_is_not_judged(self):
+        short = clip((0.3, 0), (0.6, LOW), (0.3, 0))
+        self.assertEqual(Q.edge_pitch(short), (None, None))
+        self.assertIsNone(Q.seam_rise((None, None), (150.0, 150.0)))
+        self.assertIsNone(Q.seam_rise(None, (150.0, 150.0)))
+        self.assertAlmostEqual(Q.seam_rise((150.0, None), (225.0, 150.0)), 7.0, delta=0.05)      # 只有一种窗量得到就用它
+
+
+class SeamPick(unittest.TestCase):
+    """最后定用哪条时，接缝只当靠后的参考。"""
+
+    def choose(self, rises, takes, on=True):
+        tk = solo_taker()
+        tk.seam, tk.tail = on, (150.0, 150.0)
+        ts = [dict(x, raw=str(i)) for i, x in enumerate(copy.deepcopy(takes))]
+        with mock.patch.object(Q, "edge_pitch", lambda raw, end=False: (150.0 * 2 ** (rises[int(raw)] / 12),) * 2):
+            return tk.choose(ts)
+
+    def test_only_breaks_ties(self):
+        """两条都合格、错得一样多：以前选音高最正的第 1 条，它开口高 7 个半音；现在选第 2 条。"""
+        ts = [take(1, 0.1, latin=1), take(2, 0.9, latin=1)]
+        got = self.choose([7.0, 1.0], ts)
+        self.assertEqual((got["take"], got["接缝"]), (2, {"比前一段收尾高半音": 1.0, "超线": False, "各条": {"1": 7.0, "2": 1.0}, "不看接缝会选第几条": 1}))
+        self.assertEqual(self.choose([7.0, 1.0], ts, on=False)["take"], 1)
+        self.assertNotIn("接缝", self.choose([7.0, 1.0], ts, on=False))
+
+    def test_under_the_line_changes_nothing(self):
+        got = self.choose([4.9, 0.0], [take(1, 0.1), take(2, 0.9)])
+        self.assertEqual((got["take"], got["接缝"]), (1, {"比前一段收尾高半音": 4.9, "超线": False, "各条": {"1": 4.9, "2": 0.0}}))
+
+    def test_never_beats_a_fault(self):
+        """重录线、中文错、英文名都排在接缝前面。"""
+        for worse in (dict(zh=1), dict(latin=1), dict(unsure=1), dict(dev=2.0, over=True), dict(rate="重录"), dict(timbre="重录")):
+            got = self.choose([9.0, 0.0], [take(1), take(2, **worse)])
+            self.assertEqual((got["take"], got["接缝"]["超线"]), (1, True))
+
+    def test_all_over_takes_the_least(self):
+        self.assertEqual(self.choose([8.0, 5.4, 9.0], [take(1, 0.1), take(2, 0.9), take(3, 0.0)])["take"], 2)
+
+    def test_whole_round_real_audio(self):
+        """整段流程、真量音频：几条都只差英文名，开关两边录的条数一样；开着选开口不高的那条，下一段从它的收尾接着比。"""
+        out = {}
+        for on in (True, False):
+            tk = solo_taker()
+            tk.mimo, tk.total, tk.weights, tk.patching, tk.seam, tk.tail = True, 2, [1.0, 1.0], False, on, (LOW, LOW)
+            tk.one = lambda cfg, text, est, t, *a, **k: dict(take(t + 1, dev=0.1 * (t + 1), latin=1), raw=clip((0.3, 0), (3.0, LOW if t == 2 else HIGH), (0.3, 0)))
+            with mock.patch.object(tts, "STARTED", tts.time.monotonic()):
+                takes, best, info = tk.series(tts.VoiceConfig("mimo"), "甲。", 10.0, "块2", 2, measure=lambda x: {})
+            out[on] = (len(takes), info, best["take"])
+            if on:
+                self.assertAlmostEqual(Q.semitones(tk.tail[0], LOW), 0, delta=0.1)
+        self.assertEqual(out[True][:2], out[False][:2])
+        self.assertEqual((out[True][2], out[False][2]), (3, 1))
+
+    def test_measuring_trouble_never_stops_the_episode(self):
+        tk, logs = solo_taker(), []
+        tk.seam, tk.tail, tk.log = True, (150.0, 150.0), logs.append
+        with mock.patch.object(Q, "edge_pitch", side_effect=RuntimeError("读不了")):
+            self.assertEqual(tk.choose([take(1, 0.5), take(2, 0.1)])["take"], 2)
+        self.assertTrue(any("接缝" in x for x in logs))
+
+
+class SeamEpisode(unittest.TestCase):
+    """整条路：三段，第二段开口比第一段收尾高 7 个半音。录几次、录什么都不因接缝变。"""
+    MD = "".join(f"## {t}\n\n{t}先看三件事，都和芯片有关系。" + "今天先看三件事，都和芯片有关系。" * 2 + "\n\n" for t in ("开场", "热点一", "结尾"))
+
+    def go(self, env="on", engine="mimo", **kw):
+        hz, asked, logs = iter([LOW, HIGH, HIGH]), [], []
+
+        class Engine:
+            def synthesize(self_, text, *a, **k):
+                asked.append(text)
+                x = clip((0.3, 0), (8.0, next(hz)), (0.3, 0))
+                return T.wav_bytes(x), {"engine": engine, "seconds_audio": 8.6, "seconds_wall": 0.0, "cost_usd": 0.0, "finish_reason": "STOP"}
+        cfg = tts.VoiceConfig("mimo") if engine == "mimo" else tts.VoiceConfig("gemini", voice="v", style="s")
+        kw = {"patching": True, **kw}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tts, "CACHE", Path(d)), mock.patch.object(tts, "_engine", lambda c: Engine()), \
+                mock.patch.object(tts._Taker, "prefetch", NO_AHEAD), mock.patch.object(tts, "prune_cache", lambda: None), \
+                mock.patch.dict(os.environ, {"FD_MIMO_SEAM": env}):
+            tts.make_episode(self.MD, cfg, Path(d) / "out", qc=False, timbre=False, ledger=tts.Ledger(9), log=logs.append, **kw)
+            q = json.loads((Path(d) / "out" / "qc.json").read_text(encoding="utf-8"))
+            return q, asked, "\n".join(map(str, logs)), (Path(d) / "out" / "episode.mp3").read_bytes()
+
+    def test_written_down(self):
+        q, asked, log, _ = self.go()
+        a, b, c = q["各块"]
+        self.assertNotIn("接缝", a)
+        self.assertEqual((b["接缝"]["比前一段收尾高半音"], b["接缝"]["超线"], b["接缝"]["换章"]), (7.0, True, True))
+        self.assertEqual((c["接缝"]["比前一段收尾高半音"], c["接缝"]["超线"]), (0.0, False))
+        self.assertEqual(q["整集"]["接缝"], {"超过几个半音算突兀": Q.SEAM_LINE_ST, "量了几处": 2, "超线": [{"块": "1→2", "高半音": 7.0, "换章": True}], "因接缝换了一条的块": []})
+        self.assertIn("高 7.0 个半音", log)
+
+    def test_no_extra_takes_and_same_sound(self):
+        on, off = self.go(), self.go("off")
+        self.assertEqual(len(on[1]), 3)
+        self.assertEqual(on[1], off[1])
+        self.assertEqual(on[3], off[3])
+        self.assertNotIn("接缝", json.dumps(off[0], ensure_ascii=False) + off[2])
+
+    def test_only_mimo_solo(self):
+        for kw in (dict(patching=False), dict(engine="gemini")):
+            q, _, log, _ = self.go(**kw)
+            self.assertNotIn("接缝", json.dumps(q, ensure_ascii=False) + log)
+        self.assertFalse(tts._Taker.seam)
 
 
 del BASE                # 只借假引擎，别把那边的测试再跑一遍

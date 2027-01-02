@@ -946,6 +946,12 @@ def tone_rate_switch():
     return os.environ.get("FD_MIMO_TONE_RATE", "on").strip().lower() not in Q._OFF
 
 
+def seam_switch():
+    """小米单人播客挑条时，要不要拿"开口比上一段收尾高多少"当靠后的参考、并记下超线的接缝（2027-01-02 加）：环境变量 FD_MIMO_SEAM，
+    没写按开，写 off 和以前一样。只在已经录好的几条里挑，不为它多录。"""
+    return os.environ.get("FD_MIMO_SEAM", "on").strip().lower() not in Q._OFF
+
+
 def tempo_decision(rate, target, st=None, slow_only=False, plain=None):
     """语速微调：rate（这一块／一轮的字／秒）和 target（参考 × 色板语速系数）比。返回 {"相差", "处理", "变速倍数"}：
     差在"不动以内"（6%）→ 不动；在"后期调以内"（12%）→ 后期变速（atempo，不改音高）调到差"调到以内"（3%），最多调"最多调"（8%）；
@@ -1176,6 +1182,8 @@ class _Taker:
     until = None                          # 这一块的补录最晚补到整步的第几秒（_begin）；None＝不按段分
     cap = 0                               # 同一句的同一个英文名连着几次没念准就停；0＝不限（周日对谈、整段一次合成）
     rate_tries = None                     # 只因语速，这一段最多再录几次；None＝不另外限（和音高、音色共用"最多再录"）。make_episode 每段写
+    seam = False                          # 看不看接缝（seam_switch，只有小米单人播客）；make_episode 写
+    tail = None                           # 上一段选中那条收尾的音高（Q.edge_pitch）
     solo = False                          # 是不是小米录的单人播客（make_episode 写）；周日对谈、视频旁白、谷歌都是 False，只管它的几样规矩对别处不起作用
 
     def _early(self):
@@ -1373,6 +1381,33 @@ class _Taker:
         """挑一条（pick_take）：先看对稿，再看音色有没有掉到重录线下，再看音高离参考多远，再看最大的一处多念/漏念、字错率；
         没有一条音色过线就取音色最像的。没有音高、音色把关时和原来一样。小米单人播客：中文错排在英文名前面（zh_first）。"""
         return pick_take(takes, self.qc, zh_first=self.solo and zh_first_switch())
+
+    def choose(self, takes):
+        """都录完了，最后定用哪条。不看接缝时就是 pick；看接缝（self.seam）时，别的都一样才轮到它：开口比上一段收尾高出 Q.SEAM_LINE_ST
+        个半音的排后面，高得越多越靠后（按整半音算）。要不要再录的判断用的是 pick，不受它影响。选中那条的"接缝"记下各条高多少。"""
+        best = self.pick(takes)
+        if not self.seam:
+            return best
+        try:
+            rise = {}
+            if self.tail:
+                for x in takes:
+                    v = Q.seam_rise(self.tail, Q.edge_pitch(x["raw"]))
+                    rise[x["take"]] = None if v is None else round(v, 1)
+                over = lambda x: math.ceil(max(0.0, (rise[x["take"]] or 0.0) - Q.SEAM_LINE_ST))      # noqa: E731
+                old, best = best, pick_take(takes, self.qc, zh_first=self.solo and zh_first_switch(), late=over)
+                v = rise[best["take"]]
+                best["接缝"] = {"比前一段收尾高半音": v, "超线": bool(over(best)), "各条": {str(t): r for t, r in rise.items()},
+                              **({"不看接缝会选第几条": old["take"]} if old is not best else {})}
+                if old is not best:
+                    self.log(f"    接缝：第 {old['take']} 条开口比上一段收尾高 {rise[old['take']]} 个半音，别的都一样好，改用第 {best['take']} 条（{v}）")
+                if over(best):
+                    self.log(f"    接缝：这一段开口比上一段收尾高 {v} 个半音（超过 {Q.SEAM_LINE_ST:g}），听着可能突兀")
+            self.tail = Q.edge_pitch(best["raw"], end=True)
+        except Exception as e:                # 接缝只是参考：量不成就照原来的挑法，别拦住配音
+            self.tail = None
+            self.log(f"    接缝没量成（{type(e).__name__}），照原来的挑法")
+        return best
 
     def patch(self, *a):
         """_patch 外面包一层：补句子时不管哪里出错（接口、转写、切句），都只当没补成，照旧整块重录，不连累整期。"""
@@ -1595,7 +1630,7 @@ class _Taker:
                     self.log(f"    补句子：{'成了，' if fixed else '没用上，'}{note}")
                     if fixed:
                         takes.append(fixed)
-            best = self.pick(takes)
+            best = self.choose(takes)
             if best.get("废条"):            # 重录次数用完了还是废条：补量一次（整段合成要靠它切章），照旧标需人工复听
                 best.update(measure(best))
                 note = f"录了 {len(takes)} 条都是废条（时长超过估计 2 倍），先用第 {best['take']} 条，需人工听"
@@ -1610,7 +1645,7 @@ class _Taker:
                 note = f"录了 {len(takes)} 条音色都在重录线下，用最像的第 {best['take']} 条，需人工听"
                 info["说明"] = (info["说明"] + "；" if info.get("说明") else "") + note
                 self.log("    ⚠ " + note)
-        return takes, best if best is not None else self.pick(takes), info
+        return takes, best if best is not None else self.choose(takes), info
 
 
 def _asr2_note(log):
@@ -1676,7 +1711,7 @@ def zh_issues(res):
     return bool(res.get("需重录")), bulk, fact_issues(res) - names, unsure, names
 
 
-def pick_take(takes, qc=True, extra=None, zh_first=False):
+def pick_take(takes, qc=True, extra=None, zh_first=False, late=None):
     """几条里挑一条（tts.py、dialog_tts.py 共用）。先看对稿（需不需要重录）；再看 extra(x)（dialog_tts 的 MiMo 跑偏，没有就跳过）；
     再看音色：有音色过线的，就只在过线的里挑，取音高离参考最近的（音高过线的自然排在前面），再看最大一处多念／漏念、字错率；
     一条音色都没过线，就取音色相似度最高的（调用方标"音色需人工听"）。没有音高、音色把关时和原来的挑法完全一样。
@@ -1685,7 +1720,8 @@ def pick_take(takes, qc=True, extra=None, zh_first=False):
     只在都过了线的几条里换挑法；关掉时和以前逐字一样。
     12-28 加（只有 MiMo 会有）：只差英文名没念准的，"需不需要重录"这一位算不需要，在 fact_issues 里算事实错——音高超线会拦住出刊、
     整期听着像换了人，个别英文名不会，所以先保音高、再比英文名。
-    2027-01-02 加 zh_first（只有小米单人播客传真）："事实错几处"那一位换成 zh_issues 的几位，中文念错、漏念、数字不符先比，英文名最后比。"""
+    2027-01-02 加 zh_first（只有小米单人播客传真）："事实错几处"那一位换成 zh_issues 的几位，中文念错、漏念、数字不符先比，英文名最后比。
+    late(x)（2027-01-02 加，只有小米单人播客传）：排在上面这些后面、音高离参考多远前面，小的赢；现在是接缝超线多少。"""
     any_ok = any(not timbre_failed(x) for x in takes if not x.get("废条"))
     has_rate = any(x.get("语速判") for x in takes)      # 第十轮：量了语速才多看两样——音高有没有超出、语速要不要重录（没量时和原来一样）
     facts = bool(qc) and pick_facts_switch()[0]
@@ -1701,6 +1737,7 @@ def pick_take(takes, qc=True, extra=None, zh_first=False):
         w = (bool(x.get("废条")),)
         if facts:          # 12-12：音高超线（没量语速时补上这一位）之后、音高离参考多远之前，先比事实错几处
             r = (r if has_rate else (bool((x.get("音高") or {}).get("超出")),)) + (zh_issues(x["qc"]) if zh_first else (fact_issues(x["qc"]),))
+        r += (late(x),) if late else ()
         if any_ok:
             return (b[0],) + w + e + (timbre_failed(x),) + r + (dev, b[1], b[2])
         return (b[0],) + w + e + (-((x.get("音色") or {}).get("相似度") or 0.0),) + r + (dev, b[1], b[2])
@@ -2121,6 +2158,7 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
     taker = _Taker(ledger, fresh, qc, retakes, log, gate, patching)
     taker.total, taker.weights = len(chunks), [ch["est_seconds"] for ch in chunks]
     taker.solo = patching and cfg.engine == "mimo"       # 命令行录播客才传 patching；视频旁白也走这里，不传
+    taker.seam = taker.solo and seam_switch()
     if qc:
         _asr2_note(log)
     qc_rows, finals, kept = [], [], []
@@ -2217,6 +2255,7 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
                         **_gate_fields(best, info, ref),
                         **({"语速微调": dict(rd, 为语速再录=(info or {}).get("为语速再录", 0), 用了变速=f or 1.0)}
                            if rate_target else {}),
+                        **({"接缝": dict(best["接缝"], 换章=ch["chapter"] != chunks[ch["index"] - 1]["chapter"])} if best.get("接缝") else {}),
                         **({"句子级找平": pinfo["找平"]} if "找平" in pinfo else {}),
                         **({"备用后期变速": bt} if bt else {}),
                         "_ref": dict(ref, 语速=round(ref["语速"] * bt, 2)) if (bt and ref and ref.get("语速")) else ref,
@@ -2238,6 +2277,13 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
         news["语速微调"] = {"设置": tempo_settings(), "变速的块": [r["块"] for r, t in zip(qc_rows, rs)
                                                             if (t.get("用了变速") or 1.0) != 1.0],
                         "为语速重录次数": sum(t.get("为语速再录", 0) for t in rs)}
+    if taker.seam:
+        ss = [(r["块"], r["接缝"]) for r in qc_rows if r.get("接缝")]
+        high = [{"块": f"{n - 1}→{n}", "高半音": s["比前一段收尾高半音"], "换章": s["换章"]} for n, s in ss if s["超线"]]
+        news["接缝"] = {"超过几个半音算突兀": Q.SEAM_LINE_ST, "量了几处": sum(s["比前一段收尾高半音"] is not None for _, s in ss), "超线": high,
+                      "因接缝换了一条的块": [n for n, s in ss if "不看接缝会选第几条" in s]}
+        log(f"  接缝：量了 {news['接缝']['量了几处']} 处，超过 {Q.SEAM_LINE_ST:g} 个半音的 {len(high)} 处"
+            + ("：" + "、".join(f"块{h['块']} 高 {h['高半音']}{'（换章）' if h['换章'] else ''}" for h in high) if high else ""))
     if tiers:
         news["停顿分层"] = tiers_rec
     if dur_rec:
