@@ -593,7 +593,7 @@ def listen_only(items, paras, _g=None, **env):
     web = {"sections": [{"kind": k, "items": [{"id": i, "title_zh": t, "summary_zh": s}]} for k, i, t, s in items]}
     g = {"os": os, "re": re, "sys": sys, "json": json, "subprocess": subprocess, "ROOT": ROOT, "SRC": "", "pdir": "", "HAS_POD": False,
          "WEB": web, "chapters": [{"start": c0, "title_zh": c} for c, c0, _ in paras]}
-    saved = {k: os.environ.pop(k, None) for k in NEW_1208 + ("FD_LISTEN_SCORE", "FD_LISTEN_SENTENCE", "FD_LISTEN_HEADLINE", "FD_LISTEN_SHARED", "FD_LISTEN_SKIP")}
+    saved = {k: os.environ.pop(k, None) for k in NEW_1208 + ("FD_LISTEN_SCORE", "FD_LISTEN_SENTENCE", "FD_LISTEN_HEADLINE", "FD_LISTEN_SHARED", "FD_LISTEN_SKIP", "FD_LISTEN_TERM")}
     os.environ.update(env)
     try:
         for a, b in (("def bigr(", "STOP = set("), ("PARAS = []\n", "# ---------------------------------------------------------------- 7. 视频"),
@@ -635,7 +635,9 @@ def kin_main_voice():
     out_ch = [paras[0], ("热点一", 50.0, [(50.5, "青禾实验室请北岸出了 25 道题，量刷分，也看有没有空子。"),
                                           (60.5, "它量的是模型找到打分办法的空子拿满分，却没把题目真做出来。")]),
               ("今日一词", 200.0, [(200.5, "这个词先放一放。")]), paras[3]]
-    a, b = listen_only(items, out_ch)["term"], listen_only(items, out_ch, **off)["term"]
+    check(listen_only(items, out_ch)["term"] == 200.0, "13e0. 今日一词固定从那一章第一段听起，别的章讲得再多也不跳过去（2027-01-02 起）")
+    old = {"FD_LISTEN_TERM": "off"}
+    a, b = listen_only(items, out_ch, **old)["term"], listen_only(items, out_ch, **off, **old)["term"]
     check(a == b == 60.0, "13e. 今日一词落在别的章里 → 不顺着正条往前退（%s，关掉 %s，都应为 60.0）" % (a, b))
 
     # 套话：Y1 网页在快讯、播客在要闻讲；快讯里 Y2 那一段只有"据……援引两位知情人士"这类话和 Y1 相同
@@ -710,7 +712,15 @@ def shared_skip_pause():
         flat = [round(x[0], 2) for x in g["para_times"](b, ps)]
         b["停顿分层"] = {"放长": [{"秒": 9.5, "改前": 0.5, "改后": 1.2}, {"秒": 19.5, "改前": 0.5, "改后": 1.0}], "收短": [{"秒": 5.0, "改前": 0.3, "改后": 0.2}]}
         moved = [round(x[0], 2) for x in g["para_times"](b, ps)]
+        # 接着跑换了机器：缓存不在，用配音目录里存的那一份；那一份也没有才按字数估
+        g["para_times"].__globals__["TTS_CACHE"] = os.path.join(d, "没有")
+        json.dump({"k": {"开口秒": 0.58, "句": [[x["start"] + 0.5, x["end"] + 0.5, x["text"]] for x in segs]}},
+                  open(os.path.join(d, "逐句时间.json"), "w", encoding="utf-8"), ensure_ascii=False)
+        kept = [(round(x[0], 2), x[2]) for x in g["para_times"](dict(b, _人声目录=d, 停顿分层={}), ps)]
+        none = {x[2] for x in g["para_times"](dict(b, _人声目录=os.path.join(d, "没有")), ps)}
     check(flat == [0.0, 10.0, 20.0] and moved == [0.0, 10.6, 21.1], "14h. 段首跟着前面放长、收短的停顿挪（%s → %s，应为 10.6、21.1）" % (flat, moved))
+    check(kept == [(0.0, "块首"), (10.0, "对齐"), (20.0, "对齐")] and none == {"估算"},
+          "14i. 缓存不在 → 用配音目录里的逐句时间.json，扣掉开头静音（%s）；也没有才估（%s）" % (kept, none))
 
 
 def main():

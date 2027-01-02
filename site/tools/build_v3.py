@@ -678,12 +678,17 @@ def _para_times(b, ps, estimate_only=False):
         return fallback
     key = os.path.splitext(os.path.basename(raw))[0]
     wj = os.path.join(TTS_CACHE, "whisper", key, key + "_whisper.json")
+    kept = None
     try:
         segs = json.load(open(wj, encoding="utf-8")).get("segments") or []
-    except (OSError, ValueError):
-        return fallback
+    except (OSError, ValueError):       # 接着跑换了机器，缓存不在：用配音时存在配音目录里的那一份（tts.save_times，2027-01-02 加）
+        try:
+            kept = json.load(open(os.path.join(b.get("_人声目录") or "", "逐句时间.json"), encoding="utf-8"))[key]
+            segs = [{"start": s, "end": e, "text": x} for s, e, x in kept["句"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            return fallback
     tempo = float(b.get("备用后期变速") or 1.0) * float((b.get("语速微调") or {}).get("用了变速") or 1.0)
-    head = _head_trim(raw, tempo) if os.path.exists(raw) else 0.0
+    head = _head_trim(raw, tempo) if os.path.exists(raw) else max(0.0, kept["开口秒"] / tempo - 0.08) if kept else 0.0
     hyp, ht = [], []
     for sg in segs:
         tk = _TQ.tokens(sg.get("text") or "")
@@ -1080,6 +1085,9 @@ def shared_start(text, own, c):
 # 环境变量 FD_LISTEN_VOICE=off 关掉，和改之前逐字相同。
 LISTEN_VOICE = (os.environ.get("FD_LISTEN_VOICE") or "on").strip().lower() not in ("off", "0", "false", "no", "关")
 DEEP_LEAD = 0.5
+# 2027-01-02 加（第 118 件）："今日一词"一章只讲这一个词，固定从那一章第一段听起，不再按文字到处找：前面的新闻常先提到这个词，
+# 字数多的那一段分数更高，11-23、11-27、12-02 三期（有播客的 49 期里）跳到了别的章。环境变量 FD_LISTEN_TERM=off 关掉，和改之前逐字相同。
+LISTEN_TERM = _env_on("FD_LISTEN_TERM")
 
 
 def listen_at(kind, text, nth=None):
@@ -1092,7 +1100,7 @@ def listen_at(kind, text, nth=None):
     12-08 改：本栏够分的几段其实都在讲别的条目时，也跳主讲段（strays）。
     12-26 改：往前找时跨过中间一段弱段（gap_before）；周末深度／深谈跳第一段人声前，不跳桥段音乐开头。
     2027-01-02 改：要闻、快讯里整集都没讲到的一条，返回 None，页面上不放按钮（LISTEN_SKIP）；两条热点在同一章里讲的，
-    后讲的那条跳它自己开讲的那一段（shared_start）。"""
+    后讲的那条跳它自己开讲的那一段（shared_start）；"今日一词"固定从那一章第一段听起（LISTEN_TERM）。"""
     if not HAS_POD:
         return None
     keys = KIND_CH.get(kind, ())
@@ -1104,6 +1112,9 @@ def listen_at(kind, text, nth=None):
     if kind == "deep" and own:          # 周末的深度／深谈：从第一层那一章开头听（按文字找常落在开场的预告上，11-01 彩排遇到）
         v = next((p["t"] for p in PARAS if p["ch"] == own[0]["title_zh"]), None) if LISTEN_VOICE else None
         return own[0]["start"] if v is None else max(own[0]["start"], round(v - DEEP_LEAD, 2))
+    if kind == "term" and own and LISTEN_TERM:
+        p = next((p for p in PARAS if p["ch"] == own[0]["title_zh"]), None)
+        return own[0]["start"] if p is None else jump_of(p)
     if own:
         cand = [p for p in PARAS if has_key(p["ch"], keys)] or PARAS
         top_ = 0

@@ -1984,6 +1984,35 @@ def _finish(chapters, chunks, finals, qc_rows, calls, cfg, out_dir, run, title, 
             "chapters": chapters_out, "qc": qc_rows, "chapter_wavs": chapter_files}
 
 
+TIMES = "逐句时间.json"
+
+
+def save_times(out_dir, rows, log=print):
+    """选用那几条的逐句转写时间、开口秒，存一份在配音目录里（2027-01-02 加）。网页的"听这一段"（build_v3.py 的 para_times）靠它定位；
+    原来只在这台机器的缓存里，云端接着跑（from_run）换了机器就没有，只能按字数估：12-30 补发版有一条早约 4 秒、三条早约 2 秒。
+    只是给网页用的，存不成只说一声，不耽误配音。"""
+    try:
+        out = {}
+        for r in rows:
+            takes, k = r.get("各条") or [], (r.get("选用第几条") or 1) - 1
+            raw = Path(takes[k].get("原始音频") or "") if 0 <= k < len(takes) else Path("")
+            f = CACHE / "whisper" / raw.stem / f"{raw.stem}_whisper.json"
+            if not raw.stem or not raw.exists() or not f.exists():
+                continue
+            x = Q.read_audio(raw, 24000)
+            m = len(x) // 240
+            loud = np.where(20 * np.log10(np.sqrt((x[:m * 240].reshape(m, 240) ** 2).mean(axis=1)) + 1e-9) > -50.0)[0]
+            out[raw.stem] = {"开口秒": round(float(loud[0]) * 0.01, 2) if len(loud) else 0.0,
+                             "句": [[round(s["start"], 2), round(s["end"], 2), s.get("text") or ""]
+                                   for s in json.loads(f.read_text(encoding="utf-8")).get("segments") or []]}
+        if out:
+            (Path(out_dir) / TIMES).write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+        return len(out)
+    except Exception as e:                            # noqa: BLE001
+        log(f"  逐句时间没存成（不影响配音，接着跑时“听这一段”按字数估）：{type(e).__name__}: {str(e)[:160]}")
+        return 0
+
+
 def _pause_tiers(kept, chapters, chunks, finals, qc_rows, duration, run, level, log, commas=False):
     """停顿分层（pause_tiers.py）：各块都选定、后期做完以后，整期一起算每处句末、段落放长几秒（commas：逗号再收短几秒），再把改了的那几块从原录音重做一遍后期。
     kept[i]＝(第 i 块选定的那一条, 变速倍数或 None)。改 finals、qc_rows，返回写进 qc.json 整集的记录。
@@ -2294,6 +2323,8 @@ def make_episode(script, cfg, out_dir, title=None, ledger=None, fresh=False, qc=
         extra = dict(extra or {}, **news)
     res = _finish(chapters, chunks, finals, qc_rows, taker.calls, cfg, out_dir, run, title, qc, bitrate, keep_work,
                   log, style_map, chapter_wavs, extra_overall=extra, more=[c.get("多停", 0) for c in chunks])
+    if qc:
+        save_times(out_dir, qc_rows, log)
     if duration:                       # 配完按实际每章秒数再算一遍成片时长（podcast_mix 的排法），写回 qc.json
         secs, more = {}, {}
         for r, ch in zip(res["qc"], chunks):

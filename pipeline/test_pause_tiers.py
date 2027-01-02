@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 from unittest import mock
 
@@ -543,6 +544,30 @@ class WordsMany(unittest.TestCase):
                 got = Q.transcribe_words_many([(a, d), (b, d)], timeout=60)
             self.assertEqual([h[0] for h in heard], [str(a)])
             self.assertEqual(got[str(b)], [{"w": "好", "s": 0.0, "e": 1.0}])
+
+
+class SaveTimes(unittest.TestCase):
+    """2027-01-02：选用那几条的逐句时间随整期存一份，接着跑换了机器也能定位"听这一段"。"""
+
+    def test_save(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tts, "CACHE", Path(d) / "缓存"):
+            raw, out = Path(d) / "abc.wav", Path(d) / "期"
+            out.mkdir()
+            x = np.concatenate([np.zeros(12000), 0.3 * np.sin(np.arange(24000) / 10)])
+            with wave.open(str(raw), "wb") as w:
+                w.setnchannels(1), w.setsampwidth(2), w.setframerate(24000)
+                w.writeframes((x * 32767).astype("<i2").tobytes())
+            t = tts.CACHE / "whisper" / "abc" / "abc_whisper.json"
+            t.parent.mkdir(parents=True)
+            t.write_text(json.dumps({"segments": [{"start": 0.5, "end": 1.5, "text": "早上好。", "words": []}]}), encoding="utf-8")
+            rows = [{"选用第几条": 2, "各条": [{"原始音频": "/没有/x.wav"}, {"原始音频": str(raw)}]},
+                    {"选用第几条": 1, "各条": [{"原始音频": "/没有/x.wav"}]}, {"各条": []}]
+            self.assertEqual(tts.save_times(out, rows), 1)
+            got = json.loads((out / tts.TIMES).read_text(encoding="utf-8"))
+            self.assertEqual(got, {"abc": {"开口秒": 0.5, "句": [[0.5, 1.5, "早上好。"]]}})
+            said = []
+            self.assertEqual(tts.save_times(Path(d) / "没有这个目录", rows, said.append), 0)      # 存不成只说一声
+            self.assertEqual(len(said), 1)
 
 
 if __name__ == "__main__":
