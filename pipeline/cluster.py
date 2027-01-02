@@ -100,7 +100,7 @@ CANON_GROUPS = [
     ("micron", ["Micron", "美光"]), ("asml", ["ASML", "阿斯麦"]), ("qualcomm", ["Qualcomm", "高通"]),
     ("broadcom", ["Broadcom", "博通"]), ("arm", ["Arm"]), ("softbank", ["SoftBank", "软银"]),
     ("oracle", ["Oracle", "甲骨文"]), ("musk", ["Musk", "马斯克"]), ("tesla", ["Tesla", "特斯拉"]),
-    ("spacex", ["SpaceX"]), ("xai", ["xAI", "SpaceXAI"]), ("grok", ["Grok"]), ("binance", ["Binance", "币安"]),
+    ("spacex", ["SpaceX"]), ("xai", ["xAI", "SpaceXAI", "SpaceXSI"]), ("grok", ["Grok"]), ("binance", ["Binance", "币安"]),
     ("polymarket", ["Polymarket"]), ("cursor", ["Cursor"]), ("mistral", ["Mistral"]), ("perplexity", ["Perplexity"]),
     ("hugging-face", ["Hugging Face", "HuggingFace"]), ("reddit", ["Reddit"]), ("north-korea", ["North Korea", "朝鲜"]),
     ("trump", ["Trump", "特朗普"]), ("deepseek", ["DeepSeek", "深度求索"]), ("qwen", ["Qwen", "千问", "通义"]),

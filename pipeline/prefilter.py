@@ -90,7 +90,7 @@ ENTITIES = {
                    "Hassabis", "AI Mode", "NotebookLM"], "intl", "ai"),
     "Microsoft AI": (["Copilot", "Azure AI", "MAI-", "Microsoft AI"], "intl", "ai"),
     "Meta AI": (["Meta AI", ("Llama", True), "Superintelligence Labs", "MSL"], "intl", "ai"),
-    "xAI": ([("xAI", True), ("Grok", True), "SpaceXAI"], "intl", "ai"),
+    "xAI": ([("xAI", True), ("Grok", True), "SpaceXAI", "SpaceXSI"], "intl", "ai"),
     "Mistral": ([("Mistral", True), "Mixtral", "Le Chat"], "intl", "ai"),
     "Apple Intelligence": (["Apple Intelligence", "Apple 智能", "Apple智能", ("Siri", True)], "intl", "ai"),
     "Amazon AI": (["Bedrock", "Trainium", "Alexa+", "Nova Act"], "intl", "ai"),
