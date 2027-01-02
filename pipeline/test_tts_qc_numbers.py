@@ -141,6 +141,14 @@ class Catches(unittest.TestCase):
         self.assertEqual(mism("一点二五万亿美元", "1.25万美元"), [])
         self.assertEqual([x["说明"] for x in Q.unit_losses("一点二五万亿美元", "1.25万美元")], ["少字：亿"])
 
+    def test_tenths(self):
+        """一成、三成是比例，念错要抓（01-02 加）；以前"三成"念成"四成"查不出来。"""
+        self.assertEqual([x["原稿"] for x in Q.number_mismatches("多写了约三成代码", "多写了约四成代码")], ["3"])
+        self.assertEqual([x["原稿"] for x in Q.number_mismatches("覆盖不到一成的账号", "覆盖不到七成的账号")], ["1"])
+        for ref, hyp in (("多写了约三成代码", "多写了约30%代码"), ("多写了约三成代码", "多写了约三成代码"),
+                         ("把接口统一成标准格式", "把接口统一城标准格式"), ("公司一成立就融资", "公司已成立就融资")):
+            self.assertEqual(Q.number_mismatches(ref, hyp), [], ref)
+
 
 class Lets(unittest.TestCase):
     def test_written_differently(self):

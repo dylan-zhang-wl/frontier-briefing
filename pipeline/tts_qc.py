@@ -1106,6 +1106,7 @@ def asr2_switch():
 # 跟在数后面、说明这是个"数"的量词（单个数字只有跟着它们才算数；"三星""四处"不算）
 _MEASURE = set("页次家个年月日号名项倍台款位人岁秒张条篇件种所天周轮颗座份层成季届期代级档类步句段章场批笔例枚只辆架部本套支根片块分点亿万千百")
 _PARTICLES = set("的了吗呢吧啊呀嘛哦嗯呃么哈")
+_CHENG_WORDS = set("为功本立长员果熟交绩就分都人型品形效事名家年批串")      # 成为、成功、成本……："一成"后面跟着这些字，就不是比例
 _NUMISH = set("0123456789.%")
 
 
@@ -1197,6 +1198,8 @@ def _ref_numbers(toks):
         latin = bool(re.match(r"[a-z]", prev))
         strong = bool(m["量级"] or m["单位"] or prev == "第" or latin)
         ranged = nxt in "到至或" and m["数字止"] + 1 < len(toks) and _is_digit_tok(toks[m["数字止"] + 1])
+        tenth = len(d) == 1 and nxt == "成" and not (prev == "统" or (toks[m["数字止"] + 1:m["数字止"] + 2] or [""])[0] in _CHENG_WORDS)
+        strong = strong or tenth               # 一成、三成是比例（2027-01-02 加）；"统一成标准""一成立就"不是
         real = strong or "." in d or len(d) >= 2 or nxt in _MEASURE or ranged     # ranged：三到五年的"三"
         if d == "1" and not strong:
             real = False                       # 一个、一家、一种、一点
@@ -1294,6 +1297,8 @@ def number_mismatches(ref_text, hyp_text, ref=None, hyp=None, ops=None):
             continue
         if _shi_as_ten(ref, a, end, hyp, h0, h1):
             continue
+        if ref[end:end + 1] == ["成"] and hyp[h0:h1] == [ref[a], "0"] and hyp[h1:h1 + 1] == ["%"]:
+            continue                           # "三成"转写成"30%"：一个数（2027-01-02 加）
         near_latin = (a and re.match(r"[a-z]", ref[a - 1])) or (end < len(ref) and re.match(r"[a-z]", ref[end]))
         if near_latin and _en_in_latin(_sig(ref[a:end]), hyp[max(0, h0 - 1):h1 + 1]):
             continue                           # "Gemini 4 Carbon"转写成一个词"geminiforcarbon"：four 在里面，算念到了
@@ -1462,7 +1467,8 @@ def _split_latin(pos, ref, hyp, steps):
     """并成一处的差异里有英文字母时（2026-11-16 加）：按对上的字切开，带英文字母的那几截照旧跳过（英文名拿不准），
     其余只有中文的几截（中间不隔英文）各自成一处。没有英文字母的原样返回一处。
     11-16 播客"LeCun、吴恩达"转写成"勒坤吴文达"：LeCun→勒坤 和 恩→文 只隔一个"吴"，并成一处后带英文字母，整处被跳过，
-    "吴恩达"念错（用户耳听确认）就漏了。和英文直接挨着、中间没有对上的字的中文差异仍跟着英文跳过（分不清是不是音译的字）。"""
+    "吴恩达"念错（用户耳听确认）就漏了。和英文直接挨着、中间没有对上的字的中文差异仍跟着英文跳过（分不清是不是音译的字）；
+    01-02 起例外：那一截里英文都对着英文、中文都对着中文、字数一样的，中文照挑。"""
     def latin(s):
         _, ri, hj = pos[s]
         return (ri is not None and _is_latin_tok(ref[ri])) or (hj is not None and _is_latin_tok(hyp[hj]))
@@ -1482,9 +1488,16 @@ def _split_latin(pos, ref, hyp, steps):
     groups, g = [], []
     for pc in pieces:
         if any(latin(s) for s in pc):
-            if g:
-                groups.append(g)
-            g = []
+            # 2027-01-02 加：英文换英文、中文换中文，一个对一个的（"一成 Dylan"写成"异常 Jalen"），中文那几个字分得清，照挑；
+            # 有英文对着汉字、或多字少字的，还是整截跳过
+            plain = all(pos[s][0] == "S" and _is_latin_tok(ref[pos[s][1]]) == _is_latin_tok(hyp[pos[s][2]]) for s in pc)
+            for s in pc:
+                if plain and not latin(s):
+                    g.append(s)
+                    continue
+                if g:
+                    groups.append(g)
+                g = []
             continue
         g += pc
     if g:
@@ -1569,6 +1582,8 @@ def suspects(ref, hyp, numbers=True, gap=1, names=None):
             continue                                   # 只是语气词没了、换成另一个语气词（"增长了"→"增长为"照算）
         if numbers and all(t in _NUMISH or t in "万亿千百" for t in bad_r):
             continue
+        if bad_r == ["成"] and "".join(bad_h) == "0%":
+            continue                                   # "三成"写成"30%"
         out.append({"原稿": _join(ref[a:end]), "转写": _join(hyp[h0:h1]), "起": a, "止": end, "转写起": h0, "转写止": h1})
     if names:
         taken = {k for x in out for k in range(x["起"], x["止"])}

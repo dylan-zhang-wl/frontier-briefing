@@ -82,6 +82,13 @@ class Suspects(unittest.TestCase):
         self.assertEqual(self.sus(ref, hyp), [("恩", "文")])
         self.assertEqual([x["原稿"] for x in Q.suspects(Q.tokens(ref), Q.tokens(hyp), names=[])], ["恩"])
         self.assertEqual(self.sus("据 Semafor 报道", "据Summerford报道"), [])            # 英文名本身照旧不挑
+
+    def test_chinese_right_before_english_name(self):
+        """01-03 试跑播客 9:21："一成，Dylan"听写成"异常Jalen"，中文错处贴着英文名，整处跳过，结果挑中了念错的那条。"""
+        self.assertEqual(self.sus("测试覆盖不到一成，Dylan 前面提过", "测试覆盖不到异常Jalen前面提过"), [("成", "常")])
+        self.assertEqual(self.sus("测试覆盖不到一成，Dylan 前面提过", "测试覆盖不到一成Jalen前面提过"), [])      # 只差英文名：照旧不挑
+        self.assertEqual(self.sus("找到 Claude 的人", "找到克劳德的人"), [])                                  # 英文写成汉字：照旧不挑
+        self.assertEqual(self.sus("多写了约三成代码", "多写了约30%代码"), [])
         self.assertEqual(self.sus("LeCun说", "勒坤硕"), [])                              # 和英文直接挨着的照旧跟着跳过
         self.assertEqual(self.sus("营收增长了两成", "营收增长为两成"), [("了", "为")])     # 没有英文的照旧
 
