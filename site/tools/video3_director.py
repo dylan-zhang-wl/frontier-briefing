@@ -58,12 +58,14 @@ ROOT = HERE.parent.parent
 for p in (str(HERE), str(ROOT / "pipeline")):
     if p not in sys.path:
         sys.path.insert(0, p)
+import video3_narrfacts as NF  # noqa: E402  只有纯函数，不联网
 
 STORYBOARD = "04_文稿/视频v3_分镜.json"
 MEDIA = "11_视频v3/video3_media.json"
 DIR_NAME = "11_视频v3_导演"
 PROMPT_FILE = ROOT / "pipeline/prompts/视频导演.md"
 PROMPTS = ROOT / "pipeline/prompts"
+FACT_PROMPT = PROMPTS / "视频导演_查事实.md"      # 2027-01-02：开关"导演旁白查事实"开着、旁白归导演时，接在 导演说明.md 末尾
 KEEP = ("narration", "id", "kind", "title", "tone")
 TOP_KEEP = ("schema", "edition", "date", "accent")
 # 时间预算（秒）。11-08 对比时 B 两轮导演 523＋467 秒、两次组装 195＋419 秒（含画 12 张图、录 MP4），合计约 27 分钟。
@@ -93,6 +95,9 @@ NARR_NOTE2 = ("（这一期旁白归你写：输入/旁白与时间.md 现在是
 NARR_BACK_NOTE = ("（你写的旁白没有通过检查（或没配成音），这一期旁白整段退回第 6 步写的现行旁白：现在按 导演说明.md 前面的规矩只导画面，"
                   "旁白一个字都不能改，章的 id、顺序也照 输入/现分镜.json。你上一版的文件已挪到 旁白没过/ 留底，不用再看。）")
 NARR_FILES = ("审读意见.md", "审读处理.md")                       # 期目录根上的独立审读结果，旁白归导演时放进 输入/
+NAMES = "03_事件卡/名字核实.md"                                  # 第 5 步核过的中文名、头衔、机构，也写着哪些"摘录里没有，稿子不写"
+JUDGED = "审读补的判断.md"
+FACT_NOTE = "（旁白写完还要对一遍事件卡原文：按 导演说明.md 文末“旁白查事实”一节办。）"
 LINEUP = "02_选题/最终选题.json"
 NARRATION = "04_文稿/视频旁白_v3.md"
 VOICE_DIR = "05_配音/视频旁白_v3"
@@ -245,9 +250,43 @@ def _strings(o):
         yield o
 
 
-def drawable_md(issue, sb):
+def _cut_words():
+    """jieba 分词函数；没装返回 None（查事实那几道自己会换笨办法）。"""
+    pseg = _jieba()
+    return (lambda s: [w for w, _f in pseg.cut(s)]) if pseg else None
+
+
+def facts_on():
+    import video3_storyboard as SB
+    return SB.narr_facts_switch()[0]
+
+
+def write_guide(D, narration):
+    """导演说明.md：现行说明整份拷来；旁白归导演、查事实开着时末尾接上 视频导演_查事实.md。"""
+    shutil.copy2(PROMPT_FILE, D / "导演说明.md")
+    if narration and facts_on() and FACT_PROMPT.exists():
+        with (D / "导演说明.md").open("a", encoding="utf-8") as f:
+            f.write("\n" + FACT_PROMPT.read_text(encoding="utf-8"))
+
+
+def judged_md(issue):
+    """审读"必须改"里补进稿子的判断 → 给导演的短清单；没有返回空字符串。"""
+    try:
+        js = NF.judgements((issue / "审读意见.md").read_text(encoding="utf-8"), _cut_words())
+    except Exception:  # noqa: BLE001  没有审读意见、格式认不出：这一期就不放这张清单
+        return ""
+    if not js:
+        return ""
+    L = ["# 审读补的判断（程序从 审读意见.md 的“必须改”里摘的；全文看 审读意见.md、审读处理.md）", "",
+         "配音前的独立审读发现稿子漏了这几层意思，已经补进播客或网页。**旁白讲到那件事时，把这层意思带上**（可以很短，条件和“可能”照留）；"
+         "不讲那件事就不用管。句子只是审读给的写法，事实以事件卡原文为准。", ""]
+    return "\n".join(L + ["- %s（%s）\n  - 补的是：%s" % (j["title"], "、".join(j["events"][:4]) or "没写卡号", j["text"]) for j in js]) + "\n"
+
+
+def drawable_md(issue, sb, facts=False):
     """能画出来的事实（11-09 加，旁白归导演时给导演）：每张事件卡里画得出来的事——数字、时间先后、地点、原话、现成配图和截图、标志。
-    程序按字面从事件卡里摘，不判断重要不重要；口径（单位、谁报的）原样写在后面，口径不同的数不能放进同一张图。"""
+    程序按字面从事件卡里摘，不判断重要不重要；口径（单位、谁报的）原样写在后面，口径不同的数不能放进同一张图。
+    facts（2027-01-02，开关"导演旁白查事实"）：每条后面跟着原文摘录；地点、机构只列摘录里有的，只在中文概括里有的另起一行写明"别写进旁白"。"""
     cards = json.loads((issue / "03_事件卡/cards_写稿用.json").read_text(encoding="utf-8"))
     img = issue / "06_配图"
     web = {p.stem.lower() for p in img.glob("*") if p.suffix.lower() in IMG_EXT}
@@ -278,14 +317,27 @@ def drawable_md(issue, sb):
     except (OSError, ValueError):
         names = {}
     pseg = _jieba()
+    notes, cut = "", _cut_words() if facts else None
+    if facts and (issue / NAMES).exists():
+        notes = (issue / NAMES).read_text(encoding="utf-8")
+
+    shown = set()
+
+    def src(x, n=220):          # 一条后面跟着的原文摘录（同一张卡里列过的不再抄一遍）；没有摘录也照实说
+        q = re.sub(r"\s+", " ", str((x or {}).get("quote") or "")).strip()
+        if not facts or q in shown:
+            return "（原文见上）" if facts else ""
+        shown.add(q or None)
+        return "\n    - 原文：" + ((q if len(q) <= n else q[:n] + "……") if q else "（这一条没有原文摘录，别写进旁白）")
     L = ["# 能画出来的事实（%s，程序从事件卡里摘的；旁白归你写时先看这份）" % issue.name, "",
          "每张卡按画面能画的几类列出：数字（对比、规模、数量变化）、时间先后（时间线、过程）、地点、原话（原话卡、帖子卡）、"
          "现成的图和截图、标志。`facts` 里引用时写 `{\"event\": 卡号, \"field\": \"facts\"/\"numbers\"/\"who_said\", \"index\": 第几条（从 0 数）, "
          "\"check\": 原文里逐字的一段}`。数字后面括号里是口径：单位、谁报的、和谁比；**口径不同的数不放进同一张柱状图或同一组对比条**。"
-         "这里只是摘录，事实以事件卡原文为准。", ""]
+         "这里只是摘录，事实以事件卡原文为准。" + ("每条下面的“原文”是事件卡里逐字的摘录：**中文概括比原文多出来的地点、机构、日子，不写进旁白**。" if facts else ""), ""]
     for c in cards:
         eid = c.get("event_id")
         L += ["## %s %s（%s）" % (eid, c.get("title_zh"), c.get("status") or ""), ""]
+        shown.clear()
         have = []
         if eid and eid.lower() in web:
             have.append("网页配图 `%s`" % eid.lower())
@@ -304,18 +356,27 @@ def drawable_md(issue, sb):
             if isinstance(n, dict):
                 cmp_ = n.get("compare_zh") or ""
                 nums.append("  - numbers[%d]：%s %s —— %s%s" % (i, n.get("value"), n.get("unit") or "", n.get("meaning_zh") or "",
-                                                              "（和谁比：%s）" % cmp_ if cmp_ else ""))
+                                                              "（和谁比：%s）" % cmp_ if cmp_ else "") + src(n))
         for i, f in enumerate(c.get("facts") or []):
             t = (f or {}).get("text_zh") or ""
             if re.search(r"\d", t):
-                nums.append("  - facts[%d]：%s" % (i, t))
+                nums.append("  - facts[%d]：%s" % (i, t) + src(f))
         if nums:
             L += ["- 数字（可画对比、规模、数量变化）："] + nums
-        times = ["  - facts[%d]：%s" % (i, (f or {}).get("text_zh")) for i, f in enumerate(c.get("facts") or [])
+        times = ["  - facts[%d]：%s" % (i, (f or {}).get("text_zh")) + src(f) for i, f in enumerate(c.get("facts") or [])
                  if DATE_RE.search((f or {}).get("text_zh") or "")]
         if times:
             L += ["- 时间、先后（可画时间线、过程）："] + times
-        if pseg:
+        if facts:
+            zh = " ".join(str(x) for x in _strings({k: v for k, v in c.items() if k != "sources"}))
+            q = NF.card_quotes([c])
+            good = list(dict.fromkeys(z for z, kind, row, *_ in NF.find_names(zh, cut) if kind == "地名" and NF.in_quotes(row, q)))
+            bad = [z for z, _kind, _e in NF.unsupported(zh, [c], notes, cut)]
+            if good:
+                L.append("- 地点（可画地点）：" + "、".join(good))
+            if bad:
+                L.append("- 摘录里没有，别写进旁白：" + "、".join(bad) + "（只在中文概括里有）")
+        elif pseg:
             places = []
             for f in c.get("facts") or []:
                 for w, flag in pseg.cut((f or {}).get("text_zh") or ""):
@@ -323,7 +384,7 @@ def drawable_md(issue, sb):
                         places.append(w)
             if places:
                 L.append("- 地点（可画地点）：" + "、".join(places))
-        quotes = ["  - who_said[%d]：%s ——「%s」" % (i, q.get("who"), (q.get("said_zh") or "")[:90])
+        quotes = ["  - who_said[%d]：%s ——「%s」" % (i, q.get("who"), (q.get("said_zh") or "")[:90]) + src(q)
                   for i, q in enumerate(c.get("who_said") or []) if isinstance(q, dict)]
         if quotes:
             L += ["- 原话（可画原话卡、帖子卡）："] + quotes
@@ -348,7 +409,21 @@ def make_inputs(issue, D, sb, media, no_new, narration=False):
                 shutil.copy2(issue / f, inp / f)
         if (issue / LINEUP).exists():
             shutil.copy2(issue / LINEUP, inp / "选题.json")
-        (inp / "能画出来的事实.md").write_text(drawable_md(issue, sb), encoding="utf-8")
+        facts = facts_on()
+        try:
+            md = drawable_md(issue, sb, facts=facts)
+        except Exception as e:  # noqa: BLE001  多出来的那几行写不成，就给原来那一份，不能连累整个导演环节
+            if not facts:
+                raise
+            say("能画出来的事实：附原文没成（%s: %s），用不附原文的那一份" % (type(e).__name__, e))
+            md = drawable_md(issue, sb)
+        (inp / "能画出来的事实.md").write_text(md, encoding="utf-8")
+        if facts:          # 2027-01-02：第 5 步核过的名字、审读补进稿子的判断，也给导演看
+            if (issue / NAMES).exists():
+                shutil.copy2(issue / NAMES, inp / "名字核实.md")
+            jm = judged_md(issue)
+            if jm:
+                (inp / JUDGED).write_text(jm, encoding="utf-8")
     rows = ["# 能用的素材（%s）" % issue.name, "",
             "分镜里写图名（不带扩展名）就能用；新画的图写进 image_requests，用它的 id%s。缩略图在 `素材/` 里，打开看。" %
             ("（这一次测试不能新画）" if no_new else ""), "", "## 一、网页图（06_配图/，网页那边用的配图）", ""]
@@ -1015,7 +1090,7 @@ def direct(issue, no_new=False, budget=BUDGET, work_root=None, resume=False, nar
         orig = json.loads((issue / STORYBOARD).read_text(encoding="utf-8"))
         media0 = json.loads((issue / MEDIA).read_text(encoding="utf-8"))
         if not resume:
-            shutil.copy2(PROMPT_FILE, D / "导演说明.md")
+            write_guide(D, narration)
             make_inputs(issue, D, orig, media0, no_new, narration=narration)
         copy_issue(issue, R, work_root)
         save()
@@ -1024,7 +1099,8 @@ def direct(issue, no_new=False, budget=BUDGET, work_root=None, resume=False, nar
         # 第一轮（旁白归导演：导演写旁白＋镜头表＋分镜 → 第 7 步那套检查 → 只重配视频旁白；哪一步不成就整段退回现行旁白）
         if narr:
             try:
-                log.setdefault("导演", {})["第一轮"] = run_claude(D, P1 + NARR_NOTE + note, min(ROUND_MAX, int(deadline - time.time())), "第一轮")
+                log.setdefault("导演", {})["第一轮"] = run_claude(D, P1 + NARR_NOTE + (FACT_NOTE if facts_on() else "") + note,
+                                                              min(ROUND_MAX, int(deadline - time.time())), "第一轮")
                 for f in ("镜头表.md", "视频v3_分镜.json"):
                     if (D / f).exists():
                         shutil.copy2(D / f, D / ("第一轮_" + f))

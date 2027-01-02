@@ -334,6 +334,26 @@ def line_exit_switch():
     return _switch_off_default("FD_LINE_EXIT", LINE_EXIT_KEY)
 
 
+# 导演旁白查事实（FD_NARR_FACTS，2027-01-02 加，经验库第 131 件）：第 14 步导演重写的视频旁白不再过独立审读，这里多看一道——
+#   给导演的材料多两份（名字核实、审读补的判断），"能画出来的事实"附原文摘录、标出摘录里没有的地名机构；写完查四项（site/tools/video3_narrfacts.py）。
+#   查出来的只交回导演改一次或写进提醒，从不让旁白退回旧稿。site/tools/video3_storyboard.py 的同名函数是同一套规则，两边要一起改。默认开。
+NARR_FACTS_KEY = "导演旁白查事实"
+
+
+def narr_facts_switch():
+    """导演旁白查事实。返回 (开着没有, 从哪来的一句话)。默认开。"""
+    env = str(os.environ.get("FD_NARR_FACTS") or "").strip().lower()
+    if env in _OFF or env in _ON:
+        return env in _ON, "环境变量 FD_NARR_FACTS=%s" % env
+    try:
+        v = str(json.loads(SWITCH_FILE.read_text(encoding="utf-8")).get(NARR_FACTS_KEY) or "").strip().lower()
+    except (OSError, ValueError, AttributeError):
+        return True, "没有 fd_开关.json（或读不出来），按“开”"
+    if v in _OFF or v in _ON:
+        return v in _ON, "fd_开关.json 的“%s”写着“%s”" % (NARR_FACTS_KEY, "开" if v in _ON else "关")
+    return True, "fd_开关.json 没写“%s”（或值认不出），按“开”" % NARR_FACTS_KEY
+
+
 # ---------------------------------------------------------------- 视频旁白等导演写好再录（2026-12-20 加，省配音钱）
 # 开着、而且这一期旁白归导演写、用主声音、联网时：第 11 步不再录第 6 步写的视频旁白（只做配音前那套检查），第 14 步先按字数估时间
 #   组装一版无声样片给导演参考；导演写的旁白照旧由第 14 步用主声音录。导演写的没用上时，第 14 步当场用主声音补录第 6 步的旁白。

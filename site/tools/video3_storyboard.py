@@ -334,11 +334,17 @@ def layout_guard_switch():
 # pipeline/orchestrator/common.py 的 line_exit_switch 是同一套规则，两边要一起改。
 # 开着时组装数据只多写 lineexit: true（video3_build），播放器 site/v3/video3.js 的 LX 读它；关着不写，视频和加开关以前逐像素一样。
 LINE_EXIT_KEY = "换章收线"
+NARR_FACTS_KEY = "导演旁白查事实"
 
 
 def line_exit_switch():
     """换章收线（video3_build 用它决定写不写 lineexit）。返回 (开着没有, 从哪来的一句话)。默认关。"""
     return _switch("FD_LINE_EXIT", LINE_EXIT_KEY)
+
+
+def narr_facts_switch():
+    """导演旁白查事实（2027-01-02 加，video3_director 用；和 pipeline/orchestrator/common.py 的同名函数一套规则，两边要一起改）。默认开。"""
+    return _switch("FD_NARR_FACTS", NARR_FACTS_KEY, True)
 
 
 # 视频导演开关（2026-11-08 晚加；pipeline/orchestrator/common.py 的 director_switch 是同一套规则，两边要一起改）：
